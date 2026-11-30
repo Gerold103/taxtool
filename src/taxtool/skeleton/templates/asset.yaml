@@ -1,0 +1,13 @@
+# Parameters of `tax add asset --from-yaml FILE`; see doc/tax/cli.md and
+# doc/tax/entries.md. An empty value is an absent option; an option on
+# the command line replaces the value here. asset_type is a key of
+# law/asset-types.yaml; acquired is the day of delivery.
+asset_type:
+description:
+acquired:
+comment:
+name:
+files:
+- pdf:
+- txt:
+- blob:

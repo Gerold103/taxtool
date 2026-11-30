@@ -1,0 +1,21 @@
+# Parameters of `tax add payment --from-yaml FILE`; see doc/tax/cli.md and
+# doc/tax/entries.md. An empty value is an absent option; an option on
+# the command line replaces the value here. direction is in or out;
+# category is a key of law/payment-categories.yaml for that direction;
+# amount_eur is required when the account is not in EUR; asset is
+# required with asset-purchase and asset-sale.
+direction:
+category:
+date:
+amount:
+account:
+amount_eur:
+counterparty:
+invoices: []
+asset:
+comment:
+name:
+files:
+- pdf:
+- txt:
+- blob:

@@ -1,0 +1,19 @@
+# Parameters of `tax invoice render --from-yaml FILE --to-xrechnung PATH`
+# and of `tax add invoice --issued` given the same options; see
+# doc/tax/cli.md. The seller is the business of master/business.yaml;
+# counterparty is the buyer, an id of master/counterparties.yaml with an
+# address in force on the invoice date; account is the id of the account
+# to be paid to; note is printed as given, for example the
+# Kleinunternehmer clause.
+counterparty:
+number:
+date:
+due:
+currency: EUR
+account:
+note:
+items:
+- description:
+  quantity:
+  unit:
+  unit_price:

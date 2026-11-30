@@ -10,9 +10,10 @@ with a Kleinunternehmer; VAT and other regimes come later and should need
 additions, not rewrites, so tax-regime assumptions stay out of the storage
 layer and behind explicit configuration in the application layer.
 
-Mechanics: append-only YAML logs of typed events, content-addressed storage
-of original documents, periodic seals whose root hash is timestamped by
-external RFC 3161 authorities and chained to the previous seal. Target
+Mechanics: YAML logs of typed events, one written per seal,
+content-addressed storage of every sealed file, periodic seals whose root
+hash is timestamped by external RFC 3161 authorities and chained to the
+previous seal. Target
 properties: GoBD-style immutability that is verifiable offline with
 standard tools, no cloud, no bank linking, minimal dependencies, data
 readable without the tool.
@@ -31,24 +32,30 @@ tax, test.sh, check.sh   entry scripts; they create and enter .venv
 pyproject.toml           ruff, mypy, pytest configuration; line-length 80
 src/vault/               storage layer, no tax knowledge
 src/taxtool/             application layer on top of vault
+src/taxtool/skeleton/    the image of .tax/ that init copies
 test/                    pytest suite mirroring src/
 doc/agents/              task-specific guidance, see below
+doc/tax/                 design of the business directory and documents
+doc/vault/               design of the vault's home
 doc/risks.md             what seals prove and every known way around them
 sandbox/                 scratch, ignored by git; sandbox/var/ for temp
 ROADMAP.md               agreed design and phases
 ```
 
-`src/vault/` knows bytes, paths, hashes, manifests, seals and proofs, and
+`src/vault/` knows bytes, paths, hashes, trees, seals and proofs, and
 must not import from or know about `src/taxtool/`. `src/taxtool/` owns
 events, logs, periods, the FIFO ledger and the command line.
 
-The data directory a user works in is not in this repository. Its layout:
-a `.tax/` directory owned by taxtool, next to `config.yaml`,
-`master.yaml`, `log/`, `docs/`, `periods/` and `templates/`. Inside it,
-`.tax/.vault/` is owned by the vault: the object store, seals and proofs,
-authority configuration and material, the stat cache. `ROADMAP.md`
-describes it; a generated example data set will return to the repository
-once the tool can produce it.
+The data directory a user works in is not in this repository.
+`doc/tax/layout.md` describes it, with who owns and writes each part:
+the owner's files in any layout, and taxtool's `.taxignore` and `.tax/`.
+`doc/vault/layout.md` describes the vault's home `.tax/.vault/` inside
+it, `doc/tax/master.md` the master data files field by field,
+`doc/tax/law.md` the categories and asset types the bookkeeping conforms
+to, `doc/tax/entries.md` the entries the business records with their
+events, and `doc/tax/cli.md` the commands. A generated example data set
+will
+return to the repository once the tool can produce it.
 
 ### Working here
 
@@ -74,10 +81,13 @@ once the tool can produce it.
 - Dates are ISO `YYYY-MM-DD` strings in data files; times in seals are
   UTC ISO 8601 with offset.
 - Hashes are lowercase hex SHA-256. Blob paths are `objects/ab/cdef...`.
-- Logs are append-only. The tool appends; it never rewrites a log. A seal
-  marker event in a log records the sealed prefix length and hash so the
-  sealed part can be re-derived by truncation.
-- Corrections are new events with `supersedes`; nothing is edited.
+- A log file is written once, by `tax seal`, one per seal, from the
+  stage; nothing appends to it. It changes afterwards only through a
+  staged amendment that the next seal records as an event. Every change
+  under the data root is classified before it is sealed.
+- Corrections are new entries, amendments of an entry's files, or an
+  in-place edit of a log staged with `amend log`; see
+  `doc/tax/entries.md`.
 
 ### Task-specific guidance
 

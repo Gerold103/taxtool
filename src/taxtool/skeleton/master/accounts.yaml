@@ -1,0 +1,10 @@
+# Accounts money is held in, by id. doc/tax/master.md defines every
+# field. Replace every <replace>; `tax check master` reports the ones
+# left. kind is bank, cash, service or crypto; the id is yours to choose.
+version: 1
+accounts:
+  giro:
+    kind: bank
+    name: <replace>
+    iban: <replace>
+    currency: EUR

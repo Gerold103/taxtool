@@ -1,0 +1,84 @@
+version: 1
+payment_categories:
+  in:
+    revenue:
+      label: Betriebseinnahmen als umsatzsteuerlicher Kleinunternehmer
+    asset-sale:
+      label: Veräußerung oder Entnahme von Anlagevermögen
+      requires: asset
+    owner-contribution:
+      label: Einlagen einschließlich Sach-, Leistungs- und Nutzungseinlagen
+    loan-in:
+      label: Erhaltenes Darlehen, kein Posten der Anlage EÜR
+  out:
+    goods:
+      label: Waren, Rohstoffe und Hilfsstoffe einschließlich der Nebenkosten
+    external-services:
+      label: Bezogene Fremdleistungen
+    staff:
+      label: Ausgaben für eigenes Personal
+    asset-purchase:
+      label: Zugang im Anlageverzeichnis, Anlage AVEÜR
+      requires: asset
+    rent:
+      label: Miete/Pacht für Geschäftsräume und betrieblich genutzte
+        Grundstücke
+    double-household:
+      label: Aufwendungen für doppelte Haushaltsführung
+    premises:
+      label: Sonstige Aufwendungen für betrieblich genutzte Grundstücke
+    premises-maintenance:
+      label: Erhaltungsaufwendungen für betrieblich genutzte Grundstücke
+    telecom:
+      label: Aufwendungen für Telekommunikation
+    travel-lodging:
+      label: Übernachtungs- und Reisenebenkosten bei Geschäftsreisen
+    training:
+      label: Fortbildungskosten (ohne Reisekosten)
+    advisory:
+      label: Kosten für Rechts- und Steuerberatung, Buchführung
+    equipment-rent:
+      label: Miete/Leasing für bewegliche Wirtschaftsgüter (ohne Kfz)
+    maintenance:
+      label: Erhaltungsaufwendungen (ohne solche für Gebäude und Kfz)
+    fees-and-insurance:
+      label: Beiträge, Gebühren, Abgaben und Versicherungen
+    it-costs:
+      label: Laufende EDV-Kosten
+    supplies:
+      label: Arbeitsmittel (Bürobedarf, Porto, Fachliteratur)
+    waste-disposal:
+      label: Kosten für Abfallbeseitigung und Entsorgung
+    packaging-and-transport:
+      label: Kosten für Verpackung und Transport
+    advertising:
+      label: Werbekosten
+    asset-loan-interest:
+      label: Schuldzinsen zur Finanzierung von Wirtschaftsgütern des
+        Anlagevermögens
+    other-interest:
+      label: Übrige Schuldzinsen
+    other:
+      label: Übrige unbeschränkt abziehbare Betriebsausgaben
+    gifts:
+      label: Geschenke
+    entertainment:
+      label: Bewirtungsaufwendungen
+    home-office:
+      label: Aufwendungen für ein häusliches Arbeitszimmer
+    other-limited:
+      label: Sonstige beschränkt abziehbare Betriebsausgaben
+    trade-tax:
+      label: Gewerbesteuer, in der Spalte nicht abziehbar
+    car-leasing:
+      label: Leasingkosten (Kfz)
+    car-tax-insurance-toll:
+      label: Steuern, Versicherungen und Maut (Kfz)
+    vehicle-and-fares:
+      label: Sonstige tatsächliche Fahrtkosten, auch Flugstrecken und
+        öffentliche Verkehrsmittel
+    owner-withdrawal:
+      label: Entnahmen einschließlich Sach-, Leistungs- und
+        Nutzungsentnahmen
+    loan-out:
+      label: Getilgtes Darlehen, kein Posten der Anlage EÜR

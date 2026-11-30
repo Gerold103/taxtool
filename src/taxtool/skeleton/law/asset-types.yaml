@@ -1,0 +1,35 @@
+version: 1
+asset_types:
+  computer:
+    years: 1
+    comment: Computerhardware, auch Peripherie; BMF-Schreiben vom 22.02.2022
+  software:
+    years: 1
+    comment: Betriebs- und Anwendersoftware; BMF-Schreiben vom 22.02.2022
+  mobile-phone:
+    years: 5
+    comment: AfA-Tabelle AV, Mobilfunkendgeräte
+  telephone-system:
+    years: 10
+    comment: AfA-Tabelle AV, Telefonanlagen
+  office-furniture:
+    years: 13
+    comment: AfA-Tabelle AV, Büromöbel
+  copier:
+    years: 7
+    comment: AfA-Tabelle AV, Fotokopiergeräte
+  shredder:
+    years: 8
+    comment: AfA-Tabelle AV, Aktenvernichter
+  safe:
+    years: 23
+    comment: AfA-Tabelle AV, Tresore
+  camera:
+    years: 7
+    comment: AfA-Tabelle AV, Fotoapparate
+  car:
+    years: 6
+    comment: AfA-Tabelle AV, Personenkraftwagen
+  bicycle:
+    years: 7
+    comment: AfA-Tabelle AV, Fahrräder

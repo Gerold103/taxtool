@@ -1,0 +1,13 @@
+# The business. doc/tax/master.md defines every field. Replace every
+# <replace>; `tax check master` reports the ones left. kind is freiberuf
+# or gewerbe; the address id is a key of addresses.yaml.
+version: 1
+name: <replace>
+owner: <replace>
+kind: <replace>
+tax_number: <replace>
+profit_method: euer
+timezone: Europe/Berlin
+addresses:
+- address: office
+  from: <replace>

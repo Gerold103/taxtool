@@ -70,6 +70,15 @@ earlier, and the events they covered become unsealed and editable. The
 same external copy of the latest root hash closes this, since a reader who
 knows the latest hash can see that the chain does not reach it.
 
+The newest seal is also the one seal no tree covers: its record and
+proofs are written after its tree, and the next seal is the first to list
+them. Until then the record is protected by its proofs alone, which
+verify the hash of its bytes, so a rewritten newest record shows as
+proofs that no longer match rather than as a changed file. `status`
+therefore reports the newest seal's proofs and leaves its directory out
+of the comparison with the working tree, the way `git status` leaves the
+HEAD commit out; every older seal is compared like any other files.
+
 ## Hash collision by accident
 
 Likelihood: theoretical, about one in 10^69 for a lifetime of ten
@@ -161,10 +170,15 @@ vouches for all older ones.
 Likelihood: plausible without backups. Severity: the data stays readable
 but the evidence of its integrity is gone.
 
-`.tax/seals/` holds the manifests and tokens; losing it leaves plain
-files with no proof. Backups of the whole directory and the external copy
-of root hashes are the remedy. Losing `.tax/objects/` loses only history
-and undo, not proof.
+`.tax/.vault/seals/` holds the records and tokens; losing it leaves plain
+files with no proof. `.tax/.vault/objects/` holds the tree objects next
+to the document blobs; losing a tree object leaves the seals that reach
+files through it unable to say what those files hashed to, although each
+record still proves its root hash and any change below it is still
+detected. A tree object for a directory that is still intact can be
+recomputed from the directory and confirmed against the hash its parent
+lists. Backups of the whole directory and the external copy of root
+hashes are the remedy.
 
 ## What sealing never covers
 

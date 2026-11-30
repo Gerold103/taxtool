@@ -1,0 +1,11 @@
+# Customers and suppliers by id. doc/tax/master.md defines every field.
+# A customer needs an address in force on the invoice date; a supplier
+# needs only a name. For example:
+#
+#   acme:
+#     name: ACME Ltd
+#     addresses:
+#     - address: london
+#       from: 2025-03-01
+version: 1
+counterparties: {}

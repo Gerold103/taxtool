@@ -1,0 +1,11 @@
+# Parameters of `tax add document --from-yaml FILE`; see doc/tax/cli.md and
+# doc/tax/entries.md. An empty value is an absent option; an option on
+# the command line replaces the value here. Paths are inside the data
+# root. A document needs at least one file.
+asset:
+comment:
+name:
+files:
+- pdf:
+- txt:
+- blob:

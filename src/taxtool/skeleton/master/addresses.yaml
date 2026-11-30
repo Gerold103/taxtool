@@ -1,0 +1,10 @@
+# Addresses by id. doc/tax/master.md defines every field. Replace every
+# <replace>; `tax check master` reports the ones left. An address never
+# changes once a log refers to it; a move is a new id.
+version: 1
+addresses:
+  office:
+    street: <replace>
+    postal_code: '<replace>'
+    city: <replace>
+    country: Germany

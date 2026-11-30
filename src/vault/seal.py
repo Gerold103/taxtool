@@ -208,7 +208,7 @@ async def latest_seal(home: Path) -> Seal | None:
     return await load_seal(home, present[-1]) if present else None
 
 
-def _home_relative_to_root(root: Path, home: Path) -> PurePosixPath:
+def home_relative_to_root(root: Path, home: Path) -> PurePosixPath:
     """The home directory relative to the data root, as a manifest key."""
     try:
         relative = home.resolve().relative_to(root.resolve())
@@ -219,7 +219,7 @@ def _home_relative_to_root(root: Path, home: Path) -> PurePosixPath:
     return check_home(PurePosixPath(relative.as_posix()))
 
 
-def _authorities_by_name(
+def authorities_by_name(
     authorities: Sequence[Authority],
 ) -> dict[str, Authority]:
     """The authorities keyed by name; names are single path components
@@ -266,8 +266,8 @@ async def create_seal(
     """
     if not authorities:
         raise VaultError("sealing needs at least one authority")
-    named = _authorities_by_name(authorities)
-    inside = _home_relative_to_root(root, home)
+    named = authorities_by_name(authorities)
+    inside = home_relative_to_root(root, home)
     now = check_time(now)
     store = ObjectStore(home / OBJECTS_DIR)
     manifest = await scan_files(
@@ -339,7 +339,7 @@ async def abandon_proof(
 
 
 async def _query_proof_statuses(
-    seal: Seal, named: Mapping[str, Authority]
+    seal: Seal, named_authorities: Mapping[str, Authority], offline: bool
 ) -> SealStatus:
     proofs: dict[str, ProofStatus] = {}
     for name in seal.record.authorities:
@@ -348,12 +348,15 @@ async def _query_proof_statuses(
         if marker is not None:
             proofs[name] = marker
             continue
-        authority = named.get(name)
+        authority = named_authorities.get(name)
         if authority is None:
             proofs[name] = Failed(f"authority {name!r} is not configured")
             continue
         try:
-            proofs[name] = await authority.complete(seal.root, directory)
+            if offline:
+                proofs[name] = await authority.verify(seal.root, directory)
+            else:
+                proofs[name] = await authority.complete(seal.root, directory)
         except VaultError as error:
             proofs[name] = Failed(str(error))
     return SealStatus(seal, proofs)
@@ -364,10 +367,18 @@ async def complete_proofs(
 ) -> list[SealStatus]:
     """Ask every authority of one seal, or of every seal, to finish its
     proof; abandoned proofs are reported as such and not asked."""
-    named = _authorities_by_name(authorities)
+    named = authorities_by_name(authorities)
     chosen = seal_ids(home) if seal_id is None else [seal_id]
     statuses = []
     for chosen_id in chosen:
         seal = await load_seal(home, chosen_id)
-        statuses.append(await _query_proof_statuses(seal, named))
+        statuses.append(await _query_proof_statuses(seal, named, offline=False))
     return statuses
+
+
+async def verify_proofs(
+    seal: Seal, named_authorities: Mapping[str, Authority]
+) -> SealStatus:
+    """What each authority the seal asked says about its proof, checked
+    offline and without asking the authority to finish anything."""
+    return await _query_proof_statuses(seal, named_authorities, offline=True)

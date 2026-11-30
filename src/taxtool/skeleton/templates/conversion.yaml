@@ -1,0 +1,17 @@
+# Parameters of `tax add conversion --from-yaml FILE`; see doc/tax/cli.md and
+# doc/tax/entries.md. An empty value is an absent option; an option on
+# the command line replaces the value here. The currencies are the
+# accounts'; to_amount_eur is required when to_account is not in EUR.
+date:
+from_account:
+from_amount:
+to_account:
+to_amount:
+to_amount_eur:
+transaction:
+comment:
+name:
+files:
+- pdf:
+- txt:
+- blob:

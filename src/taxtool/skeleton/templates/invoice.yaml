@@ -1,0 +1,18 @@
+# Parameters of `tax add invoice --from-yaml FILE`; see doc/tax/cli.md and
+# doc/tax/entries.md. An empty value is an absent option; an option on
+# the command line replaces the value here. direction is issued or
+# received; counterparty is an id of master/counterparties.yaml.
+direction:
+number:
+date:
+counterparty:
+currency: EUR
+total:
+due:
+asset:
+comment:
+name:
+files:
+- pdf:
+- txt:
+- xrechnung:

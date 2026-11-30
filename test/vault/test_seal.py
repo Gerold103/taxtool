@@ -1,8 +1,5 @@
-import os
-import stat
-from collections.abc import AsyncIterator
-from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -10,6 +7,15 @@ import yaml
 
 from support.local_calendar import LocalCalendar
 from support.local_explorer import LocalExplorer
+from support.seals import (
+    HEIGHT,
+    HOME,
+    LATER,
+    MINED,
+    NOW,
+    is_read_only,
+    object_store,
+)
 from vault import tree
 from vault.authorities import Complete, Pending
 from vault.authorities.local_hmac import TOKEN_FILE, LocalHmacAuthority
@@ -26,7 +32,6 @@ from vault.events import (
     classify_changes,
 )
 from vault.hashing import digest_bytes
-from vault.objects import ObjectStore
 from vault.scan import compare_manifests, scan_files
 from vault.seal import (
     CACHE_FILE,
@@ -43,76 +48,8 @@ from vault.seal import (
     seal_ids,
 )
 
-HOME = PurePosixPath(".app/.vault")
-NOW = datetime(2026, 11, 27, 10, 0, tzinfo=UTC)
-LATER = datetime(2026, 11, 28, 10, 0, tzinfo=UTC)
-HEIGHT = 900_000
-MINED = datetime(2026, 11, 27, 16, 0, tzinfo=UTC)
 A = digest_bytes(b"a")
 PREVIOUS = digest_bytes(b"previous").sha256
-
-
-@pytest.fixture
-def root(tmp_path: Path) -> Path:
-    data = tmp_path / "data"
-    (data / "docs" / "2026").mkdir(parents=True)
-    (data / "log").mkdir()
-    (data / "config.yaml").write_text("name: example\n")
-    (data / "docs" / "2026" / "inv.pdf").write_bytes(b"%PDF-1.7\n")
-    (data / "log" / "l.yaml").write_text("- one\n")
-    return data
-
-
-@pytest.fixture
-def home(root: Path) -> Path:
-    path = root / HOME
-    path.mkdir(parents=True)
-    return path
-
-
-@pytest.fixture
-def local_authority(home: Path) -> LocalHmacAuthority:
-    key_file = home / "authorities" / "local" / "key"
-    key_file.parent.mkdir(parents=True)
-    key_file.write_text(os.urandom(32).hex() + "\n")
-    return LocalHmacAuthority("local", key_file)
-
-
-@pytest.fixture
-def broken_authority(home: Path) -> LocalHmacAuthority:
-    """An authority whose key file does not exist, so every stamp fails."""
-    return LocalHmacAuthority("broken", home / "authorities" / "broken" / "key")
-
-
-@pytest.fixture
-async def calendar() -> AsyncIterator[LocalCalendar]:
-    server = LocalCalendar()
-    await server.start()
-    yield server
-    await server.stop()
-
-
-@pytest.fixture
-async def explorer() -> AsyncIterator[LocalExplorer]:
-    server = LocalExplorer()
-    await server.start()
-    yield server
-    await server.stop()
-
-
-@pytest.fixture
-def ots_authority(
-    calendar: LocalCalendar, explorer: LocalExplorer
-) -> OpenTimestampsAuthority:
-    return OpenTimestampsAuthority("ots", calendar.url, explorer.url)
-
-
-def object_store(home: Path) -> ObjectStore:
-    return ObjectStore(home / OBJECTS_DIR)
-
-
-def is_read_only(path: Path) -> bool:
-    return not path.stat().st_mode & stat.S_IWUSR
 
 
 async def test_first_seal_records_tree_time_and_authorities(
