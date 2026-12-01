@@ -199,8 +199,7 @@ fact about the file and the application decides what it means.
     seal added, removed, tampered            seals/<NNNNNN>/seal.yaml
     proof completed, abandoned, tampered     seals/<NNNNNN>/proof/<authority>/
     authority added, changed, removed        authorities/<name>/
-    file added, appended, changed, deleted,  any other path
-    moved
+    file added, changed, deleted, moved      any other path
 
 A seal, proof or authority event names the seal id, the authority name or
 both. A file is moved when it disappeared at one path and a file with the

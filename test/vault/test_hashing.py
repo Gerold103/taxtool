@@ -1,4 +1,3 @@
-import hashlib
 import os
 from pathlib import Path
 
@@ -11,7 +10,6 @@ from vault.hashing import (
     blob_relpath,
     digest_bytes,
     digest_file,
-    digest_prefix,
     is_sha256_hex,
 )
 
@@ -40,38 +38,6 @@ async def test_digest_file_of_empty_file(tmp_path: Path) -> None:
     path = tmp_path / "empty"
     path.touch()
     assert await digest_file(path) == Digest(EMPTY, 0)
-
-
-async def test_digest_prefix_hashes_only_the_prefix(tmp_path: Path) -> None:
-    path = tmp_path / "log.yaml"
-    data = os.urandom(CHUNK_SIZE + 100)
-    path.write_bytes(data)
-    length = CHUNK_SIZE + 1
-    expected = hashlib.sha256(data[:length]).hexdigest()
-    assert await digest_prefix(path, length) == Digest(expected, length)
-
-
-async def test_digest_prefix_of_whole_file_equals_file_digest(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "log.yaml"
-    path.write_bytes(b"version: 1\n")
-    whole = await digest_file(path)
-    assert await digest_prefix(path, whole.size) == whole
-
-
-async def test_digest_prefix_longer_than_file_fails(tmp_path: Path) -> None:
-    path = tmp_path / "short"
-    path.write_bytes(b"12345")
-    with pytest.raises(VaultError, match="at least 6 bytes.*has 5"):
-        await digest_prefix(path, 6)
-
-
-async def test_digest_prefix_negative_length_fails(tmp_path: Path) -> None:
-    path = tmp_path / "any"
-    path.write_bytes(b"x")
-    with pytest.raises(VaultError, match="negative"):
-        await digest_prefix(path, -1)
 
 
 async def test_digest_file_missing_raises_os_error(tmp_path: Path) -> None:

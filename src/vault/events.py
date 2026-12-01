@@ -53,13 +53,8 @@ PROOF_FILE_PATTERN = LazyPattern(
 
 class ChangeKind(StrEnum):
     ADDED = "added"
-    APPENDED = "appended"
     CHANGED = "changed"
     DELETED = "deleted"
-
-
-# A file that exists before and after, with different bytes.
-REWRITE_KINDS = frozenset({ChangeKind.APPENDED, ChangeKind.CHANGED})
 
 
 @dataclass(frozen=True)
@@ -193,7 +188,7 @@ class SealTampered:
 
     @classmethod
     def make(cls, change: Change, home: PurePosixPath) -> Self | None:
-        if change.kind not in REWRITE_KINDS:
+        if change.kind is not ChangeKind.CHANGED:
             return None
         seal = _record_seal_id(change, home)
         return None if seal is None else cls(seal)
@@ -206,15 +201,6 @@ class FileAdded:
     @classmethod
     def make(cls, change: Change, home: PurePosixPath) -> Self | None:
         return cls(change.path) if change.kind is ChangeKind.ADDED else None
-
-
-@dataclass(frozen=True)
-class FileAppended:
-    path: str
-
-    @classmethod
-    def make(cls, change: Change, home: PurePosixPath) -> Self | None:
-        return cls(change.path) if change.kind is ChangeKind.APPENDED else None
 
 
 @dataclass(frozen=True)
@@ -243,7 +229,6 @@ type Event = (
     | SealRemoved
     | SealTampered
     | FileAdded
-    | FileAppended
     | FileChanged
     | FileDeleted
 )
@@ -256,7 +241,6 @@ EVENT_KINDS: tuple[type[Event], ...] = (
     SealRemoved,
     SealTampered,
     FileAdded,
-    FileAppended,
     FileChanged,
     FileDeleted,
 )
@@ -268,7 +252,6 @@ def flatten_changes(changes: Changes) -> list[Change]:
     result: list[Change] = []
     for kind, paths in (
         (ChangeKind.ADDED, changes.added),
-        (ChangeKind.APPENDED, changes.appended),
         (ChangeKind.CHANGED, changes.changed),
         (ChangeKind.DELETED, changes.deleted),
     ):

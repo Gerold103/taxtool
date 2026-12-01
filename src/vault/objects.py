@@ -37,7 +37,7 @@ READ_ONLY = stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH
 
 def check_blob(blob: Path, sha256: str) -> None:
     """Raise CorruptObjectError unless the blob hashes to its name."""
-    actual = digest_stream(blob, None)
+    actual = digest_stream(blob)
     if actual.sha256 != sha256:
         raise CorruptObjectError(sha256, actual.sha256)
 
@@ -88,7 +88,7 @@ class ObjectStore:
         return digest
 
     def _put_file(self, source: Path) -> Digest:
-        digest = digest_stream(source, None)
+        digest = digest_stream(source)
         temp = self._temp_file()
         shutil.copyfile(source, temp)
         self._store(temp, digest.sha256)

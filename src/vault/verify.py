@@ -89,9 +89,7 @@ async def _changes_since(
             ObjectStore(home / OBJECTS_DIR), newest.record.tree
         )
     current = await scan_files(root, left_out, home / CACHE_FILE)
-    return classify_changes(
-        await compare_manifests(root, sealed, current), inside
-    )
+    return classify_changes(compare_manifests(sealed, current), inside)
 
 
 async def check_status(

@@ -1,8 +1,8 @@
-"""SHA-256 digests of bytes, files and file prefixes.
+"""SHA-256 digests of bytes and files.
 
 A digest here is always the lowercase hex SHA-256 together with the number
-of bytes it covers, because manifests and seal markers need both and a
-prefix proof is only meaningful with its length.
+of bytes it covers: the trees list both, and a size next to a hash rules
+out a replacement of a different length.
 """
 
 import asyncio
@@ -33,45 +33,21 @@ def digest_bytes(data: bytes) -> Digest:
     return Digest(hashlib.sha256(data).hexdigest(), len(data))
 
 
-def digest_stream(path: Path, limit: int | None) -> Digest:
-    """Blocking hash of a file or its first `limit` bytes.
-
-    For callers already running on a worker thread; everyone else uses
-    the async wrappers below.
-    """
+def digest_stream(path: Path) -> Digest:
+    """Blocking hash of a file, read in chunks. For callers already running
+    on a worker thread; everyone else uses `digest_file`."""
     hasher = hashlib.sha256()
-    remaining = limit
     size = 0
     with path.open("rb") as stream:
-        while remaining is None or remaining > 0:
-            want = (
-                CHUNK_SIZE if remaining is None else min(CHUNK_SIZE, remaining)
-            )
-            chunk = stream.read(want)
-            if not chunk:
-                break
+        while chunk := stream.read(CHUNK_SIZE):
             hasher.update(chunk)
             size += len(chunk)
-            if remaining is not None:
-                remaining -= len(chunk)
-    if limit is not None and size < limit:
-        raise VaultError(
-            f"{path}: expected at least {limit} bytes for a prefix digest, "
-            f"the file has {size}"
-        )
     return Digest(hasher.hexdigest(), size)
 
 
 async def digest_file(path: Path) -> Digest:
     """Hash a whole file without holding it in memory."""
-    return await asyncio.to_thread(digest_stream, path, None)
-
-
-async def digest_prefix(path: Path, length: int) -> Digest:
-    """Hash the first `length` bytes of a file, as seal markers record."""
-    if length < 0:
-        raise VaultError(f"{path}: prefix length must not be negative")
-    return await asyncio.to_thread(digest_stream, path, length)
+    return await asyncio.to_thread(digest_stream, path)
 
 
 def blob_relpath(sha256: str) -> Path:

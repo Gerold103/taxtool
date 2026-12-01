@@ -16,7 +16,7 @@ from vault.authorities.opentimestamps import OpenTimestampsAuthority
 from vault.errors import VaultError
 from vault.events import (
     FileAdded,
-    FileAppended,
+    FileChanged,
     FileDeleted,
     ProofAbandoned,
     ProofCompleted,
@@ -94,7 +94,7 @@ async def test_status_reports_changes_since_the_newest_seal(
     status = await check_status(root, home, [local_authority])
     assert status.events == [
         FileAdded("docs/2026/inv-2.pdf"),
-        FileAppended("log/l.yaml"),
+        FileChanged("log/l.yaml"),
         FileDeleted("config.yaml"),
     ]
 

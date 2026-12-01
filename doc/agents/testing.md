@@ -71,7 +71,7 @@ sleeps or sync sockets.
 ## What a good test looks like
 
 - One behaviour per test, named for the behaviour:
-  `test_appended_log_verifies_by_prefix`, not `test_manifest_2`.
+  `test_sealed_bytes_survive_a_later_change`, not `test_seal_2`.
 - Arrange, act, assert, in that order, with no branching. Parametrise with
   `pytest.mark.parametrize` instead of looping inside the test.
 - Assert on outcomes a user or auditor would care about: file contents,

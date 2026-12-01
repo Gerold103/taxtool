@@ -11,7 +11,6 @@ from vault.events import (
     ChangeKind,
     Event,
     FileAdded,
-    FileAppended,
     FileChanged,
     FileDeleted,
     LazyPattern,
@@ -37,7 +36,6 @@ B = digest_bytes(b"b")
 
 GENERIC: dict[ChangeKind, type[Event]] = {
     ChangeKind.ADDED: FileAdded,
-    ChangeKind.APPENDED: FileAppended,
     ChangeKind.CHANGED: FileChanged,
     ChangeKind.DELETED: FileDeleted,
 }
@@ -46,13 +44,11 @@ GENERIC: dict[ChangeKind, type[Event]] = {
 def one(kind: ChangeKind, path: str) -> Changes:
     match kind:
         case ChangeKind.ADDED:
-            return Changes({path: A}, {}, {}, {})
-        case ChangeKind.APPENDED:
-            return Changes({}, {path: (A, B)}, {}, {})
+            return Changes({path: A}, {}, {})
         case ChangeKind.CHANGED:
-            return Changes({}, {}, {path: (A, B)}, {})
+            return Changes({}, {path: (A, B)}, {})
         case ChangeKind.DELETED:
-            return Changes({}, {}, {}, {path: A})
+            return Changes({}, {}, {path: A})
 
 
 def test_kinds_lists_every_event_once() -> None:
@@ -64,18 +60,15 @@ def test_kinds_lists_every_event_once() -> None:
     ("kind", "path", "expected"),
     [
         (ChangeKind.ADDED, SEAL, SealAdded(3)),
-        (ChangeKind.APPENDED, SEAL, SealTampered(3)),
         (ChangeKind.CHANGED, SEAL, SealTampered(3)),
         (ChangeKind.DELETED, SEAL, SealRemoved(3)),
         (ChangeKind.ADDED, PROOF, ProofCompleted(3, "ots")),
-        (ChangeKind.APPENDED, PROOF, ProofTampered(3, "ots", PROOF)),
         (ChangeKind.CHANGED, PROOF, ProofTampered(3, "ots", PROOF)),
         (ChangeKind.DELETED, PROOF, ProofTampered(3, "ots", PROOF)),
         (ChangeKind.ADDED, MARKER, ProofAbandoned(3, "ots")),
         (ChangeKind.CHANGED, MARKER, ProofTampered(3, "ots", MARKER)),
         (ChangeKind.DELETED, MARKER, ProofTampered(3, "ots", MARKER)),
         (ChangeKind.ADDED, "docs/x.pdf", FileAdded("docs/x.pdf")),
-        (ChangeKind.APPENDED, "log/l.yaml", FileAppended("log/l.yaml")),
         (ChangeKind.CHANGED, "config.yaml", FileChanged("config.yaml")),
         (ChangeKind.DELETED, "docs/x.pdf", FileDeleted("docs/x.pdf")),
     ],
@@ -142,7 +135,6 @@ def test_completing_one_proof_is_one_event() -> None:
         },
         {},
         {},
-        {},
     )
     assert classify_changes(changes, HOME) == [
         ProofCompleted(3, "ots"),
@@ -151,20 +143,17 @@ def test_completing_one_proof_is_one_event() -> None:
 
 
 def test_flatten_orders_by_kind_then_path() -> None:
-    changes = Changes(
-        {"b": A, "a": A}, {"log": (A, B)}, {"c": (A, B)}, {"z": A}
-    )
+    changes = Changes({"b": A, "a": A}, {"c": (A, B)}, {"z": A})
     assert flatten_changes(changes) == [
         Change(ChangeKind.ADDED, "a"),
         Change(ChangeKind.ADDED, "b"),
-        Change(ChangeKind.APPENDED, "log"),
         Change(ChangeKind.CHANGED, "c"),
         Change(ChangeKind.DELETED, "z"),
     ]
 
 
 def test_no_changes_give_no_events() -> None:
-    assert classify_changes(Changes({}, {}, {}, {}), HOME) == []
+    assert classify_changes(Changes({}, {}, {}), HOME) == []
 
 
 @pytest.mark.parametrize("home", ["", "/abs", "a/../b", "."])

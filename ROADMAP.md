@@ -65,8 +65,7 @@ and nobody re-derives them. `doc/risks.md` holds what they prove.
 ## Phase 1: records and seals
 - The vault brought to `doc/vault/layout.md`, each item one commit: a
   deletion and an addition with the same hash are reported as one move;
-  `appended` goes,
-  since no file is appended any more; authority directories are created
+  authority directories are created
   in and loaded from the home, with their added, changed and removed
   events; a file is read at a seal by path through the tree and the
   store, with the data root as fallback; proofs are verified against the

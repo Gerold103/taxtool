@@ -75,7 +75,7 @@ async def test_non_ascii_names_survive_scan_yaml_and_cache(
     assert (
         await scan_files(tmp_path, exclude={"state"}, cache=cache) == manifest
     )
-    assert not await compare_manifests(tmp_path, manifest, manifest)
+    assert not compare_manifests(manifest, manifest)
 
 
 async def test_scan_rejects_unclean_exclude(tmp_path: Path) -> None:
@@ -105,7 +105,7 @@ async def test_scan_of_missing_directory_fails(tmp_path: Path) -> None:
         await scan_files(tmp_path / "nowhere")
 
 
-async def test_changes_reports_all_four_kinds(tmp_path: Path) -> None:
+async def test_changes_reports_all_three_kinds(tmp_path: Path) -> None:
     before = {
         "log/log_00001.yaml": b"events:\n- a\n",
         "log/log_00002.yaml": b"events:\n- b\n",
@@ -126,18 +126,18 @@ async def test_changes_reports_all_four_kinds(tmp_path: Path) -> None:
     )
     (tmp_path / "notes.txt").unlink()
     new = await scan_files(tmp_path)
-    result = await compare_manifests(tmp_path, old, new)
+    result = compare_manifests(old, new)
 
     def pair(rel: str) -> tuple[Digest, Digest]:
         return (old.files[rel], new.files[rel])
 
     assert result == Changes(
         added={"new.txt": new.files["new.txt"]},
-        appended={
+        changed={
             "log/log_00001.yaml": pair("log/log_00001.yaml"),
+            "log/log_00002.yaml": pair("log/log_00002.yaml"),
             "master.yaml": pair("master.yaml"),
         },
-        changed={"log/log_00002.yaml": pair("log/log_00002.yaml")},
         deleted={"notes.txt": old.files["notes.txt"]},
     )
     assert result
@@ -150,41 +150,14 @@ async def test_changes_reports_all_four_kinds(tmp_path: Path) -> None:
     ]
 
 
-async def test_truncated_file_is_a_rewrite_not_an_append(
-    tmp_path: Path,
-) -> None:
-    populate(tmp_path, {"log/l.yaml": b"events:\n- a\n- b\n"})
-    old = await scan_files(tmp_path)
-    populate(tmp_path, {"log/l.yaml": b"events:\n- a\n"})
-    new = await scan_files(tmp_path)
-    result = await compare_manifests(tmp_path, old, new)
-    assert list(result.changed) == ["log/l.yaml"]
-    assert not result.appended
-
-
-async def test_grown_file_with_edited_prefix_is_a_rewrite(
-    tmp_path: Path,
-) -> None:
-    populate(tmp_path, {"log/l.yaml": b"events:\n- a\n"})
-    old = await scan_files(tmp_path)
-    populate(tmp_path, {"log/l.yaml": b"events:\n- A\n- b\n"})
-    new = await scan_files(tmp_path)
-    result = await compare_manifests(tmp_path, old, new)
-    assert list(result.changed) == ["log/l.yaml"]
-    assert not result.appended
-
-
-async def test_no_changes_is_falsy(tmp_path: Path) -> None:
-    populate(tmp_path, {"a": b"a"})
-    manifest = await scan_files(tmp_path)
-    result = await compare_manifests(tmp_path, manifest, manifest)
+def test_no_changes_is_falsy() -> None:
+    manifest = Manifest({"a": A})
+    result = compare_manifests(manifest, manifest)
     assert not result
     assert result.paths() == []
 
 
-async def test_changes_compare_size_as_well_as_hash(tmp_path: Path) -> None:
-    populate(tmp_path, {"a": b"a"})
-    new = await scan_files(tmp_path)
+def test_changes_compare_size_as_well_as_hash() -> None:
     old = Manifest({"a": Digest(A.sha256, 5)})
-    result = await compare_manifests(tmp_path, old, new)
-    assert list(result.changed) == ["a"]
+    new = Manifest({"a": A})
+    assert list(compare_manifests(old, new).changed) == ["a"]

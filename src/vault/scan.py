@@ -1,10 +1,5 @@
 """Working-tree scanning: from a directory on disk to a Manifest, and from
-an old and a new Manifest to the changes a seal records.
-
-An "appended" change is a fact about bytes, not a policy: the old content
-is a prefix of the new. The vault reports it for every grown file; whether
-an append is legitimate at a given path is for the caller to decide.
-"""
+an old and a new Manifest to the changes between them."""
 
 import asyncio
 import os
@@ -21,7 +16,7 @@ from vault.cache import (
     save_stat_cache,
 )
 from vault.errors import VaultError
-from vault.hashing import Digest, digest_prefix, digest_stream
+from vault.hashing import Digest, digest_stream
 from vault.manifest import Manifest, check_relpath
 
 
@@ -60,7 +55,7 @@ def _scan_files(
     files: dict[str, Digest] = {}
     entries: dict[str, CacheEntry] = {}
     for rel, path, st in _collect_files(root, exclude):
-        digest = known.lookup(rel, st) or digest_stream(path, None)
+        digest = known.lookup(rel, st) or digest_stream(path)
         files[rel] = digest
         entries[rel] = CacheEntry(st.st_size, st.st_mtime_ns, digest.sha256)
     if cache:
@@ -85,43 +80,27 @@ async def scan_files(
 
 @dataclass(frozen=True)
 class Changes:
-    """Difference between two manifests of the same directory, by path.
-
-    `appended` holds grown files whose old content is still their prefix;
-    `changed` holds every other file whose digest differs.
-    """
+    """Difference between two manifests of the same directory, by path;
+    `changed` holds the old and the new digest of a file present in both
+    with different bytes."""
 
     added: Mapping[str, Digest]
-    appended: Mapping[str, tuple[Digest, Digest]]
     changed: Mapping[str, tuple[Digest, Digest]]
     deleted: Mapping[str, Digest]
 
     def __bool__(self) -> bool:
-        return bool(self.added or self.appended or self.changed or self.deleted)
+        return bool(self.added or self.changed or self.deleted)
 
     def paths(self) -> list[str]:
-        return sorted(
-            {*self.added, *self.appended, *self.changed, *self.deleted}
-        )
+        return sorted({*self.added, *self.changed, *self.deleted})
 
 
-async def compare_manifests(
-    root: Path, old: Manifest, new: Manifest
-) -> Changes:
-    """Compare two manifests of `root`; `new` must describe its current
-    files, since appends are confirmed by hashing the file's prefix."""
+def compare_manifests(old: Manifest, new: Manifest) -> Changes:
     added = {p: d for p, d in new.files.items() if p not in old.files}
     deleted = {p: d for p, d in old.files.items() if p not in new.files}
-    appended: dict[str, tuple[Digest, Digest]] = {}
-    changed: dict[str, tuple[Digest, Digest]] = {}
-    for rel, new_digest in new.files.items():
-        old_digest = old.files.get(rel)
-        if old_digest is None or old_digest == new_digest:
-            continue
-        if new_digest.size > old_digest.size:
-            prefix = await digest_prefix(root / rel, old_digest.size)
-            if prefix == old_digest:
-                appended[rel] = (old_digest, new_digest)
-                continue
-        changed[rel] = (old_digest, new_digest)
-    return Changes(added, appended, changed, deleted)
+    changed = {
+        p: (old.files[p], d)
+        for p, d in new.files.items()
+        if p in old.files and old.files[p] != d
+    }
+    return Changes(added, changed, deleted)
