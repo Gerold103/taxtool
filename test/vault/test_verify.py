@@ -33,9 +33,11 @@ from vault.seal import (
     complete_proofs,
     create_seal,
 )
+from vault.tree import read_tree
 from vault.verify import Finding, check_status, verify_history
 
 PREVIOUS = digest_bytes(b"previous").sha256
+INVOICE = "docs/2026/inv.pdf"
 
 
 def rewrite_record(seal: Seal, **changes: Any) -> None:
@@ -45,6 +47,12 @@ def rewrite_record(seal: Seal, **changes: Any) -> None:
     data = yaml.safe_load(path.read_text())
     data.update(changes)
     path.write_text(yaml.safe_dump(data, sort_keys=False))
+
+
+async def sealed_hash(home: Path, seal: Seal, path: str) -> str:
+    """The hash the seal's tree lists for a file."""
+    manifest = await read_tree(object_store(home), seal.record.tree)
+    return manifest.files[path].sha256
 
 
 def append_to_log(root: Path) -> None:
@@ -271,6 +279,64 @@ async def test_history_reports_an_unreadable_tree(
     assert finding.what.startswith("tree: no object")
     assert [s.seal.id for s in verification.seals] == [1, 2]
     assert verification.events == []
+
+
+async def test_history_reports_a_missing_blob_whose_file_is_intact(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    created = await create_seal(root, home, [local_authority], NOW)
+    sha256 = await sealed_hash(home, created.seal, INVOICE)
+    object_store(home).path(sha256).unlink()
+    verification = await verify_history(root, home, [local_authority])
+    [finding] = verification.findings
+    assert finding.seal_id == 1
+    assert finding.what.startswith(f"{INVOICE}: no object {sha256}")
+    assert finding.what.endswith("the data root still has these bytes")
+
+
+async def test_history_reports_a_missing_blob_whose_bytes_are_lost(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    created = await create_seal(root, home, [local_authority], NOW)
+    sha256 = await sealed_hash(home, created.seal, INVOICE)
+    object_store(home).path(sha256).unlink()
+    (root / INVOICE).write_bytes(b"%PDF-1.7\nrewritten\n")
+    verification = await verify_history(root, home, [local_authority])
+    [finding] = verification.findings
+    assert finding.what.startswith(f"{INVOICE}: no object {sha256}")
+    assert finding.what.endswith("so they are lost at this seal")
+
+
+async def test_history_reports_a_corrupt_blob(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    created = await create_seal(root, home, [local_authority], NOW)
+    sha256 = await sealed_hash(home, created.seal, INVOICE)
+    blob = object_store(home).path(sha256)
+    os.chmod(blob, stat.S_IRUSR | stat.S_IWUSR)
+    blob.write_bytes(b"%PDF-1.7\nrewritten\n")
+    verification = await verify_history(root, home, [local_authority])
+    [finding] = verification.findings
+    assert finding.seal_id == 1
+    assert finding.what == (
+        f"{INVOICE}: object {sha256} is corrupt: its content hashes to "
+        f"{digest_bytes(b'%PDF-1.7\nrewritten\n').sha256}"
+    )
+
+
+async def test_history_reports_a_shared_blob_at_every_seal_listing_it(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    created = await create_seal(root, home, [local_authority], NOW)
+    append_to_log(root)
+    await create_seal(root, home, [local_authority], LATER)
+    sha256 = await sealed_hash(home, created.seal, "config.yaml")
+    object_store(home).path(sha256).unlink()
+    verification = await verify_history(root, home, [local_authority])
+    assert [f.seal_id for f in verification.findings] == [1, 2]
+    assert all(
+        f.what.startswith("config.yaml: ") for f in verification.findings
+    )
 
 
 async def test_history_compares_against_the_newest_readable_tree(

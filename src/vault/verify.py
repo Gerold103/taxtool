@@ -13,8 +13,9 @@ by the next seal's tree, so a change to one of those is an event.
 `verify_history` does the same and then checks every seal: the record is
 readable and names the id of its directory, the chain of previous root
 hashes is unbroken from the first seal, the tree objects are present and
-intact, and the proofs verify offline. Problems with the seals as a
-whole are findings; what each authority says is a status per proof.
+intact, every blob a tree lists is present and hashes to its name, and
+the proofs verify offline. Problems with the seals as a whole are
+findings; what each authority says is a status per proof.
 """
 
 from collections.abc import Collection, Sequence
@@ -24,6 +25,7 @@ from pathlib import Path
 from vault.authorities import Authority
 from vault.errors import VaultError
 from vault.events import SEALS_DIR, Event, classify_changes
+from vault.hashing import Digest, digest_file
 from vault.manifest import Manifest
 from vault.objects import ObjectStore
 from vault.scan import compare_manifests, scan_files
@@ -137,21 +139,66 @@ def _chain_findings(seal: Seal, before: Seal | None) -> list[Finding]:
     return []
 
 
+async def _blob_problem(store: ObjectStore, sha256: str) -> str | None:
+    try:
+        await store.check(sha256)
+    except VaultError as error:
+        return str(error)
+    return None
+
+
+async def _data_root_still_has(root: Path, path: str, digest: Digest) -> bool:
+    file = root / path
+    return file.is_file() and await digest_file(file) == digest
+
+
+async def _blob_findings(
+    store: ObjectStore,
+    root: Path,
+    seal: Seal,
+    manifest: Manifest,
+    problems: dict[str, str | None],
+) -> list[Finding]:
+    """One finding per listed file whose blob is missing or corrupt.
+    `problems` keeps the result per hash across seals, since an unchanged
+    file is the same blob in every seal that lists it. For a missing blob
+    the finding says whether the file in the data root still holds the
+    bytes, which decides whether a new seal can restore the copy."""
+    findings: list[Finding] = []
+    for path, digest in manifest.files.items():
+        if digest.sha256 not in problems:
+            problems[digest.sha256] = await _blob_problem(store, digest.sha256)
+        problem = problems[digest.sha256]
+        if problem is None:
+            continue
+        if not store.has(digest.sha256):
+            if await _data_root_still_has(root, path, digest):
+                problem += "; the file in the data root still has these bytes"
+            else:
+                problem += (
+                    "; the file in the data root does not have these bytes, "
+                    "so they are lost at this seal"
+                )
+        findings.append(Finding(seal.id, f"{path}: {problem}"))
+    return findings
+
+
 async def verify_history(
     root: Path,
     home: Path,
     authorities: Sequence[Authority],
     exclude: Collection[str] = (),
 ) -> Verification:
-    """Check every seal and the chain between them, verify every proof
-    offline, and report the changes since the newest seal whose tree
-    could be read."""
+    """Check every seal and the chain between them, every blob the
+    seals' trees list, verify every proof offline, and report the
+    changes since the newest seal whose tree could be read."""
     named = authorities_by_name(authorities)
     store = ObjectStore(home / OBJECTS_DIR)
     present = seal_ids(home)
     findings: list[Finding] = []
     statuses: list[SealStatus] = []
     readable: dict[int, Seal] = {}
+    blob_problems: dict[str, str | None] = {}
     newest_with_tree: Seal | None = None
     for seal_id in range(1, (present[-1] if present else 0) + 1):
         if seal_id not in present:
@@ -165,10 +212,14 @@ async def verify_history(
         readable[seal_id] = seal
         findings.extend(_chain_findings(seal, readable.get(seal_id - 1)))
         try:
-            await read_tree(store, seal.record.tree)
-            newest_with_tree = seal
+            manifest = await read_tree(store, seal.record.tree)
         except VaultError as error:
             findings.append(Finding(seal_id, f"tree: {error}"))
+        else:
+            newest_with_tree = seal
+            findings.extend(
+                await _blob_findings(store, root, seal, manifest, blob_problems)
+            )
         statuses.append(await verify_proofs(seal, named))
     events = await _changes_since(root, home, newest_with_tree, exclude)
     return Verification(statuses, findings, events)
