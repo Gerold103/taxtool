@@ -10,12 +10,15 @@ what a reader could wrongly believe if the risk materialised.
 
 ## What a seal proves
 
-A seal fixes the SHA-256 of every file in the data directory in manifests,
-hashes the manifests into one root hash, and has that hash timestamped by
-external authorities. From then on, anyone with the directory and standard
-tools can show that a sealed file has, or has not, the bytes it had at the
-time of the timestamp. Each seal also records the hash of the previous
-seal, so the seals form one chain.
+A seal fixes the SHA-256 of every file in the data directory in tree
+objects, one listing per directory, names the root listing in its record,
+and has the record's hash timestamped by external authorities. From then
+on, anyone with the directory and standard tools can show that a sealed
+file has, or has not, the bytes it had at the time of the timestamp. The
+seal also copies the bytes of every file it lists into the object store,
+so the directory as it was at any seal can be rebuilt from the store and
+that seal's tree. Each seal also records the hash of the previous seal,
+so the seals form one chain.
 
 A seal says nothing about the time before it, nothing about whether a
 document was genuine when it was filed, and nothing about files that were
@@ -86,9 +89,9 @@ thousand documents. Severity: none for the proofs; two documents share a
 hash and both remain verifiable.
 
 Two different files with one SHA-256 are both kept in the working tree,
-both appear in manifests under their own paths, and both hash to their
+both appear in the trees under their own paths, and both hash to their
 sealed value. The object store holds one blob for the pair and reports the
-collision when the second is stored. Only restoring an older version of
+collision when the second is stored, which stops the seal. Only restoring
 one of them from the store becomes ambiguous.
 
 ## Content swap with the same hash
@@ -171,13 +174,18 @@ Likelihood: plausible without backups. Severity: the data stays readable
 but the evidence of its integrity is gone.
 
 `.tax/.vault/seals/` holds the records and tokens; losing it leaves plain
-files with no proof. `.tax/.vault/objects/` holds the tree objects next
-to the document blobs; losing a tree object leaves the seals that reach
-files through it unable to say what those files hashed to, although each
-record still proves its root hash and any change below it is still
-detected. A tree object for a directory that is still intact can be
-recomputed from the directory and confirmed against the hash its parent
-lists. Backups of the whole directory and the external copy of root
+files with no proof. `.tax/.vault/objects/` holds the tree objects and a
+copy of every sealed file's bytes, so it is a full copy of the directory
+plus every past version of a changed file; losing it loses the copies and
+the trees but no proof, since every hash is in the records and in the
+trees that other copies of the store may hold. Losing a tree object
+leaves the seals that reach files through it unable to say what those
+files hashed to, although each record still proves its root hash and any
+change below it is still detected; a tree object for a directory that is
+still intact can be recomputed from the directory and confirmed against
+the hash its parent lists. Losing a file's blob loses the file's bytes
+at that seal when the file at its path has changed since, and nothing
+else. Backups of the whole directory and the external copy of root
 hashes are the remedy.
 
 ## What sealing never covers

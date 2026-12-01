@@ -4,7 +4,10 @@ A seal is a directory `seals/NNNNNN/` in the vault's home directory. Its
 record `seal.yaml` names the root tree object of the data root as scanned,
 the time, the previous seal's root hash and the authorities asked. The
 SHA-256 of the record's bytes is the root hash the authorities stamp, so
-one proof covers the tree, the time and the chain link at once.
+one proof covers the tree, the time and the chain link at once. Sealing
+also copies the bytes of every file the tree lists into the object store,
+so the data root at any seal can be rebuilt from the store and that
+seal's tree alone.
 
 Each authority writes its proof under `proof/<name>/`. A proof that an
 authority will never finish is abandoned by writing `abandoned.yaml` next
@@ -42,7 +45,7 @@ from vault.events import (
     check_home,
 )
 from vault.hashing import Digest, digest_bytes, is_sha256_hex
-from vault.manifest import parse_digest
+from vault.manifest import Manifest, parse_digest
 from vault.objects import READ_ONLY, ObjectStore
 from vault.scan import scan_files
 from vault.tree import check_path_component
@@ -233,6 +236,23 @@ def authorities_by_name(
     return named
 
 
+async def copy_files_into_store(
+    store: ObjectStore, root: Path, manifest: Manifest
+) -> None:
+    """Store the bytes of every file the manifest lists and the store
+    lacks. A file whose bytes no longer hash to the manifest's digest is
+    an error, so that a tree never names a hash the store cannot produce."""
+    for path, digest in manifest.files.items():
+        if store.has(digest.sha256):
+            continue
+        stored = await store.put_file(root / path)
+        if stored != digest:
+            raise VaultError(
+                f"{path} changed while it was being sealed: scanned as "
+                f"{digest.sha256}, stored as {stored.sha256}"
+            )
+
+
 def _write_seal_record(home: Path, record: SealRecord) -> Seal:
     directory = seal_dir(home, record.id)
     try:
@@ -255,8 +275,8 @@ async def create_seal(
     now: datetime,
     exclude: Collection[str] = (),
 ) -> SealStatus:
-    """Scan the data root, store its tree, write the next seal record and
-    ask every authority to stamp it.
+    """Scan the data root, store the bytes of its files and its tree,
+    write the next seal record and ask every authority to stamp it.
 
     `exclude` lists paths relative to `root` to leave out of the tree; the
     object store and the stat cache are always left out, because the store
@@ -275,6 +295,7 @@ async def create_seal(
         [*exclude, str(inside / OBJECTS_DIR), str(inside / CACHE_FILE)],
         home / CACHE_FILE,
     )
+    await copy_files_into_store(store, root, manifest)
     top = await tree.write_tree(store, manifest)
     before = await latest_seal(home)
     seal_id = 1 if before is None else before.id + 1

@@ -32,6 +32,7 @@ from vault.events import (
     classify_changes,
 )
 from vault.hashing import digest_bytes
+from vault.manifest import Manifest
 from vault.scan import compare_manifests, scan_files
 from vault.seal import (
     CACHE_FILE,
@@ -41,6 +42,7 @@ from vault.seal import (
     SealRecord,
     abandon_proof,
     complete_proofs,
+    copy_files_into_store,
     create_seal,
     latest_seal,
     load_seal,
@@ -83,6 +85,49 @@ async def test_tree_covers_data_and_home_but_not_store_and_cache(
     }
     assert (home / CACHE_FILE).is_file()
     assert len(list(object_store(home))) > 0
+
+
+async def test_seal_stores_the_bytes_of_every_listed_file(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    status = await create_seal(root, home, [local_authority], NOW)
+    store = object_store(home)
+    manifest = await tree.read_tree(store, status.seal.record.tree)
+    for path, digest in manifest.files.items():
+        assert await store.get(digest.sha256) == (root / path).read_bytes()
+    key = manifest.files[".app/.vault/authorities/local/key"]
+    assert is_read_only(store.path(key.sha256))
+
+
+async def test_sealed_bytes_survive_a_later_change(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    status = await create_seal(root, home, [local_authority], NOW)
+    invoice = root / "docs" / "2026" / "inv.pdf"
+    invoice.write_bytes(b"%PDF-1.7\nrewritten\n")
+    manifest = await tree.read_tree(object_store(home), status.seal.record.tree)
+    sealed = manifest.files["docs/2026/inv.pdf"]
+    assert await object_store(home).get(sealed.sha256) == b"%PDF-1.7\n"
+
+
+async def test_unchanged_file_is_not_copied_again(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    first = await create_seal(root, home, [local_authority], NOW)
+    manifest = await tree.read_tree(object_store(home), first.seal.record.tree)
+    blob = object_store(home).path(manifest.files["config.yaml"].sha256)
+    inode = blob.stat().st_ino
+    await create_seal(root, home, [local_authority], LATER)
+    assert blob.stat().st_ino == inode
+
+
+async def test_copy_refuses_a_file_that_differs_from_its_digest(
+    root: Path, home: Path
+) -> None:
+    manifest = Manifest({"config.yaml": digest_bytes(b"something else\n")})
+    with pytest.raises(VaultError, match="changed while it was being sealed"):
+        await copy_files_into_store(object_store(home), root, manifest)
+    assert not object_store(home).has(manifest.files["config.yaml"].sha256)
 
 
 async def test_second_seal_chains_to_and_covers_the_first(
