@@ -139,6 +139,7 @@ async def test_changes_reports_all_three_kinds(tmp_path: Path) -> None:
             "master.yaml": pair("master.yaml"),
         },
         deleted={"notes.txt": old.files["notes.txt"]},
+        moved={},
     )
     assert result
     assert result.paths() == [
@@ -148,6 +149,56 @@ async def test_changes_reports_all_three_kinds(tmp_path: Path) -> None:
         "new.txt",
         "notes.txt",
     ]
+
+
+def test_a_renamed_file_is_one_move() -> None:
+    old = Manifest({"inbox/scan.pdf": A, "config.yaml": B})
+    new = Manifest({"docs/scan.pdf": A, "config.yaml": B})
+    result = compare_manifests(old, new)
+    assert result == Changes(
+        added={},
+        changed={},
+        deleted={},
+        moved={"docs/scan.pdf": ("inbox/scan.pdf", A)},
+    )
+    assert result
+    assert result.paths() == ["docs/scan.pdf", "inbox/scan.pdf"]
+
+
+def test_same_bytes_at_several_paths_are_paired_in_path_order() -> None:
+    old = Manifest({"old/b": A, "old/a": A, "old/c": A})
+    new = Manifest({"new/y": A, "new/x": A})
+    assert compare_manifests(old, new) == Changes(
+        added={},
+        changed={},
+        deleted={"old/c": A},
+        moved={"new/x": ("old/a", A), "new/y": ("old/b", A)},
+    )
+    assert compare_manifests(new, old) == Changes(
+        added={"old/c": A},
+        changed={},
+        deleted={},
+        moved={"old/a": ("new/x", A), "old/b": ("new/y", A)},
+    )
+
+
+def test_a_file_moved_and_changed_is_a_deletion_and_an_addition() -> None:
+    old = Manifest({"inbox/scan.pdf": A})
+    new = Manifest({"docs/scan.pdf": B})
+    assert compare_manifests(old, new) == Changes(
+        added={"docs/scan.pdf": B},
+        changed={},
+        deleted={"inbox/scan.pdf": A},
+        moved={},
+    )
+
+
+def test_a_copy_kept_beside_the_original_is_an_addition() -> None:
+    old = Manifest({"docs/scan.pdf": A})
+    new = Manifest({"docs/scan.pdf": A, "backup/scan.pdf": A})
+    assert compare_manifests(old, new) == Changes(
+        added={"backup/scan.pdf": A}, changed={}, deleted={}, moved={}
+    )
 
 
 def test_no_changes_is_falsy() -> None:

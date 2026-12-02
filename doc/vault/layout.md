@@ -206,8 +206,11 @@ both. A file is moved when it disappeared at one path and a file with the
 same hash appeared at another; when several deleted and added paths share
 one hash they are paired in path order, and what is left over stays a
 deletion or an addition. A file moved and changed at once is a deletion
-and an addition, since nothing links the two. A file of the vault's own
-that moved is tampering, like one that changed.
+and an addition, since nothing links the two. A move is one event only
+when neither end is a file of the vault's own; otherwise it is reported
+at both ends, as the deletion the old path means and the addition the
+new path means, so that a record moved from one seal's directory to
+another's is that seal removed and this seal added.
 
 The newest seal's own directory is left out of the comparison, as the
 HEAD commit is left out of `git status`: its record and proofs are the

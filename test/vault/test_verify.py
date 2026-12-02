@@ -18,6 +18,7 @@ from vault.events import (
     FileAdded,
     FileChanged,
     FileDeleted,
+    FileMoved,
     ProofAbandoned,
     ProofCompleted,
     ProofTampered,
@@ -97,6 +98,15 @@ async def test_status_reports_changes_since_the_newest_seal(
         FileChanged("log/l.yaml"),
         FileDeleted("config.yaml"),
     ]
+
+
+async def test_status_reports_a_renamed_file_as_moved(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    await create_seal(root, home, [local_authority], NOW)
+    (root / INVOICE).rename(root / "docs" / "2026" / "invoice.pdf")
+    status = await check_status(root, home, [local_authority])
+    assert status.events == [FileMoved(INVOICE, "docs/2026/invoice.pdf")]
 
 
 async def test_status_reports_an_older_seals_proof_completed(

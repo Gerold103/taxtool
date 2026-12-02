@@ -5,13 +5,19 @@ names them: a change inside the vault's own home directory is one of the
 specific events below, such as a seal added or a proof abandoned, and
 anything else is a generic file event the caller interprets by path.
 
-Each event class knows how to make itself from one Change, or declines
-with None. `EVENT_KINDS` lists the classes in the order they are tried, most
-specific first, and the first that accepts the change classifies it. A
-new event is one class with one `make` and one entry in `EVENT_KINDS`. Every
-`make` states on its own which kinds of change it accepts, so the order
-only settles which of several fitting events wins, never whether a class
-fits.
+Each specific event class knows how to make itself from one Change, or
+declines with None. `EVENT_KINDS` lists these classes in the order they
+are tried, most specific first, and the first that accepts the change
+classifies it. A new specific event is one class with one `make` and one
+entry in `EVENT_KINDS`. Every `make` states on its own which kinds of
+change it accepts, so the order only settles which of several fitting
+events wins, never whether a class fits.
+
+The generic file events are not in the list: a change no specific class
+claims becomes the file event of its kind, with no pattern to match. A
+move is classified at both of its ends, as a deletion at the old path and
+an addition at the new, and is one file-moved event only when neither
+end is a file of the vault's own.
 """
 
 import re
@@ -198,27 +204,21 @@ class SealTampered:
 class FileAdded:
     path: str
 
-    @classmethod
-    def make(cls, change: Change, home: PurePosixPath) -> Self | None:
-        return cls(change.path) if change.kind is ChangeKind.ADDED else None
-
 
 @dataclass(frozen=True)
 class FileChanged:
     path: str
-
-    @classmethod
-    def make(cls, change: Change, home: PurePosixPath) -> Self | None:
-        return cls(change.path) if change.kind is ChangeKind.CHANGED else None
 
 
 @dataclass(frozen=True)
 class FileDeleted:
     path: str
 
-    @classmethod
-    def make(cls, change: Change, home: PurePosixPath) -> Self | None:
-        return cls(change.path) if change.kind is ChangeKind.DELETED else None
+
+@dataclass(frozen=True)
+class FileMoved:
+    from_path: str
+    to_path: str
 
 
 type Event = (
@@ -231,45 +231,87 @@ type Event = (
     | FileAdded
     | FileChanged
     | FileDeleted
+    | FileMoved
 )
 
-EVENT_KINDS: tuple[type[Event], ...] = (
+type HomeEvent = (
+    ProofAbandoned
+    | ProofCompleted
+    | ProofTampered
+    | SealAdded
+    | SealRemoved
+    | SealTampered
+)
+
+EVENT_KINDS: tuple[type[HomeEvent], ...] = (
     ProofAbandoned,
     ProofCompleted,
     ProofTampered,
     SealAdded,
     SealRemoved,
     SealTampered,
-    FileAdded,
-    FileChanged,
-    FileDeleted,
 )
 
 
-def flatten_changes(changes: Changes) -> list[Change]:
-    """Every changed path as a Change: added first, deleted last, sorted by
-    path within each kind."""
-    result: list[Change] = []
-    for kind, paths in (
-        (ChangeKind.ADDED, changes.added),
-        (ChangeKind.CHANGED, changes.changed),
-        (ChangeKind.DELETED, changes.deleted),
-    ):
-        result.extend(Change(kind, path) for path in sorted(paths))
-    return result
+def _home_event(change: Change, home: PurePosixPath) -> HomeEvent | None:
+    """The specific event of a change to the vault's own files, or None
+    when no class claims the change."""
+    for kind in EVENT_KINDS:
+        event = kind.make(change, home)
+        if event is not None:
+            return event
+    return None
+
+
+def _file_event(change: Change) -> Event:
+    match change.kind:
+        case ChangeKind.ADDED:
+            return FileAdded(change.path)
+        case ChangeKind.CHANGED:
+            return FileChanged(change.path)
+        case ChangeKind.DELETED:
+            return FileDeleted(change.path)
+
+
+def _classify_change(change: Change, home: PurePosixPath) -> Event:
+    claimed = _home_event(change, home)
+    return _file_event(change) if claimed is None else claimed
+
+
+def _classify_move(
+    old_path: str, new_path: str, home: PurePosixPath
+) -> list[Event]:
+    """A move as one event when it only moves a file of the user's, and
+    otherwise as its two ends, since a file of the vault's own that
+    appears or disappears is that event wherever its bytes went."""
+    ends = [
+        Change(ChangeKind.DELETED, old_path),
+        Change(ChangeKind.ADDED, new_path),
+    ]
+    claimed = [_home_event(end, home) for end in ends]
+    if all(event is None for event in claimed):
+        return [FileMoved(old_path, new_path)]
+    return [
+        _file_event(end) if event is None else event
+        for end, event in zip(ends, claimed, strict=True)
+    ]
 
 
 def classify_changes(changes: Changes, home: PurePosixPath) -> list[Event]:
     """One event per changed path, the most specific that applies, with
     repeats dropped: completing one proof adds several files but is one
-    event. `home` is the vault's home directory relative to the data
-    root."""
+    event. Added paths come first, then changed, deleted and moved ones,
+    sorted by path within each kind. `home` is the vault's home directory
+    relative to the data root."""
     check_home(home)
     events: dict[Event, None] = {}
-    for change in flatten_changes(changes):
-        for kind in EVENT_KINDS:
-            event = kind.make(change, home)
-            if event is not None:
-                events[event] = None
-                break
+    for kind, paths in (
+        (ChangeKind.ADDED, changes.added),
+        (ChangeKind.CHANGED, changes.changed),
+        (ChangeKind.DELETED, changes.deleted),
+    ):
+        for path in sorted(paths):
+            events[_classify_change(Change(kind, path), home)] = None
+    for new_path, (old_path, _) in sorted(changes.moved.items()):
+        events.update(dict.fromkeys(_classify_move(old_path, new_path, home)))
     return list(events)

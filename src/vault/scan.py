@@ -80,19 +80,47 @@ async def scan_files(
 
 @dataclass(frozen=True)
 class Changes:
-    """Difference between two manifests of the same directory, by path;
+    """Difference between two manifests of the same directory, by path.
     `changed` holds the old and the new digest of a file present in both
-    with different bytes."""
+    with different bytes. `moved` is keyed by the new path and holds the
+    old path and the digest of a file that disappeared at one path and
+    appeared with the same bytes at another."""
 
     added: Mapping[str, Digest]
     changed: Mapping[str, tuple[Digest, Digest]]
     deleted: Mapping[str, Digest]
+    moved: Mapping[str, tuple[str, Digest]]
 
     def __bool__(self) -> bool:
-        return bool(self.added or self.changed or self.deleted)
+        return bool(self.added or self.changed or self.deleted or self.moved)
 
     def paths(self) -> list[str]:
-        return sorted({*self.added, *self.changed, *self.deleted})
+        old_paths = (old for old, _ in self.moved.values())
+        return sorted(
+            {*self.added, *self.changed, *self.deleted, *self.moved, *old_paths}
+        )
+
+
+def _pair_moves(
+    added: dict[str, Digest], deleted: dict[str, Digest]
+) -> dict[str, tuple[str, Digest]]:
+    """Pair deletions and additions of the same bytes in path order and
+    take the pairs out of both maps; what is left stays as it was. A file
+    moved and changed at once is not paired, since nothing links the two."""
+    deleted_by_digest: dict[Digest, list[str]] = {}
+    for path in sorted(deleted):
+        deleted_by_digest.setdefault(deleted[path], []).append(path)
+    moved: dict[str, tuple[str, Digest]] = {}
+    for new_path in sorted(added):
+        digest = added[new_path]
+        old_paths = deleted_by_digest.get(digest)
+        if not old_paths:
+            continue
+        old_path = old_paths.pop(0)
+        moved[new_path] = (old_path, digest)
+        del added[new_path]
+        del deleted[old_path]
+    return moved
 
 
 def compare_manifests(old: Manifest, new: Manifest) -> Changes:
@@ -103,4 +131,5 @@ def compare_manifests(old: Manifest, new: Manifest) -> Changes:
         for p, d in new.files.items()
         if p in old.files and old.files[p] != d
     }
-    return Changes(added, changed, deleted)
+    moved = _pair_moves(added, deleted)
+    return Changes(added, changed, deleted, moved)
