@@ -21,12 +21,20 @@ against any explorer or node, see doc/risks.md.
 """
 
 import asyncio
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
+from typing import Any, Self
 
 import yaml
 
-from vault.authorities import Complete, Pending, check_root_hash, check_time
+from vault.authorities import (
+    Complete,
+    Pending,
+    check_root_hash,
+    check_time,
+    text_setting,
+)
 from vault.bitcoin.explorer import fetch_header
 from vault.bitcoin.header import BlockHeader
 from vault.errors import VaultError
@@ -49,6 +57,16 @@ class OpenTimestampsAuthority:
         self.name = name
         self.calendar = calendar
         self.explorer = explorer
+
+    @classmethod
+    def from_config(
+        cls, name: str, settings: Mapping[str, Any], directory: Path
+    ) -> Self:
+        return cls(
+            name,
+            text_setting(name, settings, "calendar"),
+            text_setting(name, settings, "explorer"),
+        )
 
     def _error(self, what: str) -> VaultError:
         return VaultError(f"authority {self.name}: {what}")

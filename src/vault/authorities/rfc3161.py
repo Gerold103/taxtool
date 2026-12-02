@@ -11,14 +11,23 @@ does not invalidate a proof made while it was valid.
 import asyncio
 import re
 import shutil
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, Self
 
 import aiohttp
 
-from vault.authorities import Complete, check_root_hash
+from vault.authorities import (
+    Complete,
+    check_root_hash,
+    required_file,
+    text_setting,
+)
 from vault.errors import VaultError
 
+TYPE = "rfc3161"
+CHAIN_FILE = "chain.pem"
 QUERY_FILE = "request.tsq"
 TOKEN_FILE = "token.tsr"
 QUERY_TYPE = "application/timestamp-query"
@@ -68,6 +77,16 @@ class Rfc3161Authority:
         self.url = url
         self.chain_file = chain_file
         self.binary = binary
+
+    @classmethod
+    def from_config(
+        cls, name: str, settings: Mapping[str, Any], directory: Path
+    ) -> Self:
+        return cls(
+            name,
+            text_setting(name, settings, "url"),
+            required_file(name, directory, CHAIN_FILE),
+        )
 
     def _error(self, what: str) -> VaultError:
         return VaultError(f"authority {self.name}: {what}")

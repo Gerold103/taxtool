@@ -81,6 +81,7 @@ async def test_tree_covers_data_and_home_but_not_store_and_cache(
         "config.yaml",
         "docs/2026/inv.pdf",
         "log/l.yaml",
+        ".app/.vault/authorities/local/authority.yaml",
         ".app/.vault/authorities/local/key",
     }
     assert (home / CACHE_FILE).is_file()

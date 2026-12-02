@@ -3,7 +3,6 @@ a working local HMAC authority, one with no key so that every stamp
 fails, and an OpenTimestamps authority against local calendar and
 explorer servers."""
 
-import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -12,7 +11,17 @@ import pytest
 from support.local_calendar import LocalCalendar
 from support.local_explorer import LocalExplorer
 from support.seals import HOME
-from vault.authorities.local_hmac import LocalHmacAuthority
+from vault.authorities import local_hmac
+from vault.authorities.config import (
+    AuthorityConfig,
+    FileFromBytes,
+    create_authority,
+)
+from vault.authorities.local_hmac import (
+    KEY_FILE,
+    LocalHmacAuthority,
+    generate_hmac_key,
+)
 from vault.authorities.opentimestamps import OpenTimestampsAuthority
 
 
@@ -35,11 +44,15 @@ def home(root: Path) -> Path:
 
 
 @pytest.fixture
-def local_authority(home: Path) -> LocalHmacAuthority:
-    key_file = home / "authorities" / "local" / "key"
-    key_file.parent.mkdir(parents=True)
-    key_file.write_text(os.urandom(32).hex() + "\n")
-    return LocalHmacAuthority("local", key_file)
+async def local_authority(home: Path) -> LocalHmacAuthority:
+    created = await create_authority(
+        home,
+        "local",
+        AuthorityConfig(local_hmac.TYPE),
+        [FileFromBytes(KEY_FILE, generate_hmac_key())],
+    )
+    assert isinstance(created.authority, LocalHmacAuthority)
+    return created.authority
 
 
 @pytest.fixture

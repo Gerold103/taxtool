@@ -13,10 +13,11 @@ but never rewrites one, since a later seal may already cover it. A proof
 that is absent or does not hold is a VaultError saying why.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol, Self
 
 from vault.errors import VaultError
 from vault.hashing import is_sha256_hex
@@ -39,6 +40,14 @@ class Pending:
 
 class Authority(Protocol):
     name: str
+
+    @classmethod
+    def from_config(
+        cls, name: str, settings: Mapping[str, Any], directory: Path
+    ) -> Self:
+        """The authority as its directory configures it: `settings` are
+        the type's keys of `authority.yaml`, `directory` holds the files
+        the type needs. Raise VaultError naming what is missing."""
 
     async def stamp(
         self, root: str, now: datetime, proof_dir: Path
@@ -66,3 +75,21 @@ def check_time(now: datetime) -> datetime:
     if now.tzinfo is None or now.utcoffset() is None:
         raise VaultError("seal time must be timezone-aware")
     return now.astimezone(UTC)
+
+
+def text_setting(name: str, settings: Mapping[str, Any], key: str) -> str:
+    """A setting of `authority.yaml` that the type needs as text."""
+    value = settings.get(key)
+    if value is None:
+        raise VaultError(f"authority {name}: setting {key!r} is missing")
+    if not isinstance(value, str):
+        raise VaultError(f"authority {name}: setting {key!r} is not text")
+    return value
+
+
+def required_file(name: str, directory: Path, file_name: str) -> Path:
+    """A file of the authority's directory that the type needs."""
+    path = directory / file_name
+    if not path.is_file():
+        raise VaultError(f"authority {name}: {path} is missing")
+    return path

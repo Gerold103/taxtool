@@ -67,6 +67,7 @@ async def test_status_before_any_seal_lists_every_file_as_new(
     status = await check_status(root, home, [local_authority])
     assert status.newest is None
     assert status.events == [
+        FileAdded(".app/.vault/authorities/local/authority.yaml"),
         FileAdded(".app/.vault/authorities/local/key"),
         FileAdded("config.yaml"),
         FileAdded("docs/2026/inv.pdf"),
@@ -210,7 +211,7 @@ async def test_history_without_seals_is_empty(
     verification = await verify_history(root, home, [local_authority])
     assert verification.seals == []
     assert verification.findings == []
-    assert len(verification.events) == 4
+    assert len(verification.events) == 5
 
 
 async def test_history_reports_a_broken_chain_link(

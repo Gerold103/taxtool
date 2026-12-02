@@ -7,21 +7,36 @@ that the whole sealing flow can run without a network.
 
 import asyncio
 import hmac
+import os
+from collections.abc import Mapping
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
+from typing import Any, Self
 
 import yaml
 
-from vault.authorities import Complete, check_root_hash, check_time
+from vault.authorities import (
+    Complete,
+    check_root_hash,
+    check_time,
+    required_file,
+)
 from vault.errors import VaultError
 
 TYPE = "local-hmac-sha256"
+KEY_FILE = "key"
+KEY_BYTES = 32
 TOKEN_FILE = "token.yaml"
 NOTE = (
     "Self-issued proof for examples and tests. It proves nothing to third "
     "parties."
 )
+
+
+def generate_hmac_key() -> bytes:
+    """The content of a fresh key file: the secret, hex-encoded."""
+    return (os.urandom(KEY_BYTES).hex() + "\n").encode()
 
 
 def message(root: str, time: str) -> bytes:
@@ -33,6 +48,12 @@ class LocalHmacAuthority:
         self.name = name
         self.key_file = key_file
 
+    @classmethod
+    def from_config(
+        cls, name: str, settings: Mapping[str, Any], directory: Path
+    ) -> Self:
+        return cls(name, required_file(name, directory, KEY_FILE))
+
     def _key(self) -> bytes:
         try:
             text = self.key_file.read_text(encoding="utf-8").strip()
@@ -42,10 +63,10 @@ class LocalHmacAuthority:
                 f"authority {self.name}: cannot read hex key from "
                 f"{self.key_file}: {exc}"
             ) from exc
-        if len(key) < 32:
+        if len(key) < KEY_BYTES:
             raise VaultError(
                 f"authority {self.name}: key in {self.key_file} is shorter "
-                "than 32 bytes"
+                f"than {KEY_BYTES} bytes"
             )
         return key
 
