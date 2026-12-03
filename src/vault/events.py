@@ -18,21 +18,28 @@ claims becomes the file event of its kind, with no pattern to match. A
 move is classified at both of its ends, as a deletion at the old path and
 an addition at the new, and is one file-moved event only when neither
 end is a file of the vault's own.
+
+The authority events are about a directory, not a path: an authority is
+added when its directory had no file before, removed when it has none
+after, and changed otherwise, whatever happened inside. They are made
+from every change under `authorities/<name>/` together, against the
+manifest the changes were computed from.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import PurePosixPath
 from typing import Self
 
-from vault.manifest import check_relpath
+from vault.manifest import Manifest, check_relpath
 from vault.scan import Changes
 
 SEALS_DIR = "seals"
 SEAL_FILE = "seal.yaml"
 PROOF_DIR = "proof"
 ABANDONED_FILE = "abandoned.yaml"
+AUTHORITIES_DIR = "authorities"
 
 
 class LazyPattern:
@@ -54,6 +61,9 @@ SEAL_RECORD_PATTERN = LazyPattern(
 )
 PROOF_FILE_PATTERN = LazyPattern(
     rf"{re.escape(SEALS_DIR)}/(\d+)/{re.escape(PROOF_DIR)}/([^/]+)/(.+)$"
+)
+AUTHORITY_FILE_PATTERN = LazyPattern(
+    rf"{re.escape(AUTHORITIES_DIR)}/([^/]+)/.+$"
 )
 
 
@@ -88,16 +98,16 @@ class ProofPath:
     name: str
 
 
-def _path_inside_home(change: Change, home: PurePosixPath) -> str | None:
+def _path_inside_home(path: str, home: PurePosixPath) -> str | None:
     """The path relative to the vault's home, or None outside it."""
-    path = PurePosixPath(change.path)
-    if path == home or not path.is_relative_to(home):
+    pure = PurePosixPath(path)
+    if pure == home or not pure.is_relative_to(home):
         return None
-    return str(path.relative_to(home))
+    return str(pure.relative_to(home))
 
 
 def _proof_path(change: Change, home: PurePosixPath) -> ProofPath | None:
-    inside = _path_inside_home(change, home)
+    inside = _path_inside_home(change.path, home)
     if inside is None:
         return None
     found = PROOF_FILE_PATTERN.match(inside)
@@ -108,11 +118,20 @@ def _proof_path(change: Change, home: PurePosixPath) -> ProofPath | None:
 
 def _record_seal_id(change: Change, home: PurePosixPath) -> int | None:
     """Id of the seal whose record a change touches."""
-    inside = _path_inside_home(change, home)
+    inside = _path_inside_home(change.path, home)
     if inside is None:
         return None
     found = SEAL_RECORD_PATTERN.match(inside)
     return None if found is None else int(found.group(1))
+
+
+def _authority_name(path: str, home: PurePosixPath) -> str | None:
+    """Name of the authority whose directory holds the path."""
+    inside = _path_inside_home(path, home)
+    if inside is None:
+        return None
+    found = AUTHORITY_FILE_PATTERN.match(inside)
+    return None if found is None else found.group(1)
 
 
 @dataclass(frozen=True)
@@ -201,6 +220,21 @@ class SealTampered:
 
 
 @dataclass(frozen=True)
+class AuthorityAdded:
+    name: str
+
+
+@dataclass(frozen=True)
+class AuthorityChanged:
+    name: str
+
+
+@dataclass(frozen=True)
+class AuthorityRemoved:
+    name: str
+
+
+@dataclass(frozen=True)
 class FileAdded:
     path: str
 
@@ -228,6 +262,9 @@ type Event = (
     | SealAdded
     | SealRemoved
     | SealTampered
+    | AuthorityAdded
+    | AuthorityChanged
+    | AuthorityRemoved
     | FileAdded
     | FileChanged
     | FileDeleted
@@ -279,39 +316,93 @@ def _classify_change(change: Change, home: PurePosixPath) -> Event:
 
 
 def _classify_move(
-    old_path: str, new_path: str, home: PurePosixPath
+    old: Change, new: Change, home: PurePosixPath
 ) -> list[Event]:
     """A move as one event when it only moves a file of the user's, and
     otherwise as its two ends, since a file of the vault's own that
     appears or disappears is that event wherever its bytes went."""
-    ends = [
-        Change(ChangeKind.DELETED, old_path),
-        Change(ChangeKind.ADDED, new_path),
-    ]
-    claimed = [_home_event(end, home) for end in ends]
-    if all(event is None for event in claimed):
-        return [FileMoved(old_path, new_path)]
+    old_event = _home_event(old, home)
+    new_event = _home_event(new, home)
+    if old_event is None and new_event is None:
+        return [FileMoved(old.path, new.path)]
     return [
-        _file_event(end) if event is None else event
-        for end, event in zip(ends, claimed, strict=True)
+        _file_event(old) if old_event is None else old_event,
+        _file_event(new) if new_event is None else new_event,
     ]
 
 
-def classify_changes(changes: Changes, home: PurePosixPath) -> list[Event]:
+@dataclass
+class _AuthorityDirectory:
+    """What the changes did inside one `authorities/<name>/`: the paths
+    that came and the paths that went. A changed path touches the
+    directory without being either."""
+
+    name: str
+    came: set[str] = field(default_factory=set)
+    gone: set[str] = field(default_factory=set)
+
+    def event(self, before: Manifest, home: PurePosixPath) -> Event:
+        """Added when the directory had no file before, removed when it
+        has none after, changed otherwise."""
+        had = {p for p in before.files if _authority_name(p, home) == self.name}
+        if not had:
+            return AuthorityAdded(self.name)
+        if not (had - self.gone) | self.came:
+            return AuthorityRemoved(self.name)
+        return AuthorityChanged(self.name)
+
+
+def _take_authority_file(
+    change: Change,
+    directories: dict[str, _AuthorityDirectory],
+    home: PurePosixPath,
+) -> bool:
+    """Note a change under `authorities/<name>/` in that directory's
+    record; False when the path is not an authority's."""
+    name = _authority_name(change.path, home)
+    if name is None:
+        return False
+    directory = directories.setdefault(name, _AuthorityDirectory(name))
+    if change.kind is ChangeKind.ADDED:
+        directory.came.add(change.path)
+    elif change.kind is ChangeKind.DELETED:
+        directory.gone.add(change.path)
+    return True
+
+
+def classify_changes(
+    changes: Changes, before: Manifest, home: PurePosixPath
+) -> list[Event]:
     """One event per changed path, the most specific that applies, with
     repeats dropped: completing one proof adds several files but is one
     event. Added paths come first, then changed, deleted and moved ones,
-    sorted by path within each kind. `home` is the vault's home directory
-    relative to the data root."""
+    sorted by path within each kind, then the authority directories
+    touched, by name. `before` is the manifest the changes were computed
+    against; `home` is the vault's home directory relative to the data
+    root."""
     check_home(home)
     events: dict[Event, None] = {}
+    directories: dict[str, _AuthorityDirectory] = {}
     for kind, paths in (
         (ChangeKind.ADDED, changes.added),
         (ChangeKind.CHANGED, changes.changed),
         (ChangeKind.DELETED, changes.deleted),
     ):
         for path in sorted(paths):
-            events[_classify_change(Change(kind, path), home)] = None
+            change = Change(kind, path)
+            if not _take_authority_file(change, directories, home):
+                events[_classify_change(change, home)] = None
     for new_path, (old_path, _) in sorted(changes.moved.items()):
-        events.update(dict.fromkeys(_classify_move(old_path, new_path, home)))
+        old = Change(ChangeKind.DELETED, old_path)
+        new = Change(ChangeKind.ADDED, new_path)
+        old_taken = _take_authority_file(old, directories, home)
+        new_taken = _take_authority_file(new, directories, home)
+        if not old_taken and not new_taken:
+            events.update(dict.fromkeys(_classify_move(old, new, home)))
+        elif not old_taken:
+            events[_classify_change(old, home)] = None
+        elif not new_taken:
+            events[_classify_change(new, home)] = None
+    for name in sorted(directories):
+        events[directories[name].event(before, home)] = None
     return list(events)

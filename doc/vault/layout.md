@@ -212,6 +212,15 @@ at both ends, as the deletion the old path means and the addition the
 new path means, so that a record moved from one seal's directory to
 another's is that seal removed and this seal added.
 
+An authority event is about its directory, whatever happened inside: the
+authority is added when the seal lists no file under `authorities/<name>/`
+and the data root has one, removed when the seal lists files there and
+the data root has none, and changed in every other case, a key rotated,
+a chain renewed, the config rewritten or deleted. The events never fail
+on a directory that will not load; collecting the authorities does, when
+the next seal needs them. An empty directory holds no file, so neither a
+seal nor an event records it.
+
 The newest seal's own directory is left out of the comparison, as the
 HEAD commit is left out of `git status`: its record and proofs are the
 seal, not changes to it. Its proofs are reported by verification instead.

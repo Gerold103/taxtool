@@ -21,9 +21,9 @@ from vault.authorities.local_hmac import LocalHmacAuthority
 from vault.authorities.opentimestamps import OpenTimestampsAuthority
 from vault.authorities.rfc3161 import Rfc3161Authority
 from vault.errors import VaultError
+from vault.events import AUTHORITIES_DIR
 from vault.tree import check_path_component
 
-AUTHORITIES_DIR = "authorities"
 AUTHORITY_FILE = "authority.yaml"
 # The keys of authority.yaml that are not settings of the type.
 TYPE_KEY = "type"

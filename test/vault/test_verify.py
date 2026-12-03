@@ -10,11 +10,24 @@ import yaml
 from support.local_calendar import LocalCalendar
 from support.local_explorer import LocalExplorer
 from support.seals import HEIGHT, LATER, MINED, NOW, object_store
-from vault.authorities import Complete, Pending
-from vault.authorities.local_hmac import LocalHmacAuthority
+from vault.authorities import Complete, Pending, local_hmac
+from vault.authorities.config import (
+    AuthorityConfig,
+    FileFromBytes,
+    authority_dir,
+    create_authority,
+)
+from vault.authorities.local_hmac import (
+    KEY_FILE,
+    LocalHmacAuthority,
+    generate_hmac_key,
+)
 from vault.authorities.opentimestamps import OpenTimestampsAuthority
 from vault.errors import VaultError
 from vault.events import (
+    AuthorityAdded,
+    AuthorityChanged,
+    AuthorityRemoved,
     FileAdded,
     FileChanged,
     FileDeleted,
@@ -67,11 +80,10 @@ async def test_status_before_any_seal_lists_every_file_as_new(
     status = await check_status(root, home, [local_authority])
     assert status.newest is None
     assert status.events == [
-        FileAdded(".app/.vault/authorities/local/authority.yaml"),
-        FileAdded(".app/.vault/authorities/local/key"),
         FileAdded("config.yaml"),
         FileAdded("docs/2026/inv.pdf"),
         FileAdded("log/l.yaml"),
+        AuthorityAdded("local"),
     ]
 
 
@@ -108,6 +120,29 @@ async def test_status_reports_a_renamed_file_as_moved(
     (root / INVOICE).rename(root / "docs" / "2026" / "invoice.pdf")
     status = await check_status(root, home, [local_authority])
     assert status.events == [FileMoved(INVOICE, "docs/2026/invoice.pdf")]
+
+
+async def test_status_reports_authorities_by_directory(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    await create_seal(root, home, [local_authority], NOW)
+    await create_authority(
+        home,
+        "second",
+        AuthorityConfig(local_hmac.TYPE),
+        [FileFromBytes(KEY_FILE, generate_hmac_key())],
+    )
+    status = await check_status(root, home, [local_authority])
+    assert status.events == [AuthorityAdded("second")]
+
+    await create_seal(root, home, [local_authority], LATER)
+    local_authority.key_file.write_bytes(generate_hmac_key())
+    shutil.rmtree(authority_dir(home, "second"))
+    status = await check_status(root, home, [local_authority])
+    assert status.events == [
+        AuthorityChanged("local"),
+        AuthorityRemoved("second"),
+    ]
 
 
 async def test_status_reports_an_older_seals_proof_completed(
@@ -211,7 +246,7 @@ async def test_history_without_seals_is_empty(
     verification = await verify_history(root, home, [local_authority])
     assert verification.seals == []
     assert verification.findings == []
-    assert len(verification.events) == 5
+    assert len(verification.events) == 4
 
 
 async def test_history_reports_a_broken_chain_link(

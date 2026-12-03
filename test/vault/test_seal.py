@@ -439,7 +439,7 @@ async def test_a_seals_own_files_are_changes_against_its_own_tree(
     sealed = await tree.read_tree(object_store(home), status.seal.record.tree)
     exclude = [str(HOME / OBJECTS_DIR), str(HOME / CACHE_FILE)]
     now = await scan_files(root, exclude)
-    events = classify_changes(compare_manifests(sealed, now), HOME)
+    events = classify_changes(compare_manifests(sealed, now), sealed, HOME)
     assert events == [
         ProofCompleted(1, "local"),
         ProofCompleted(1, "ots"),
