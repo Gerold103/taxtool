@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from vault.errors import CorruptObjectError, HashCollisionError, VaultError
-from vault.hashing import digest_bytes, digest_file
+from vault.hashing import Digest, digest_bytes, digest_file
 from vault.objects import ObjectStore, check_same_content
 
 
@@ -25,7 +25,7 @@ async def test_put_bytes_then_get_round_trips(store: ObjectStore) -> None:
     digest = await store.put_bytes(b"hello")
     assert digest == digest_bytes(b"hello")
     assert store.has(digest.sha256)
-    assert await store.get(digest.sha256) == b"hello"
+    assert await store.get(digest) == b"hello"
 
 
 async def test_put_bytes_twice_keeps_one_blob(store: ObjectStore) -> None:
@@ -55,7 +55,7 @@ async def test_put_file_copies_and_leaves_source(
     digest = await store.put_file(source)
     assert digest == await digest_file(source)
     assert source.read_bytes() == data
-    assert await store.get(digest.sha256) == data
+    assert await store.get(digest) == data
 
 
 async def test_same_content_under_two_names_is_one_blob(
@@ -82,7 +82,7 @@ async def test_put_over_corrupt_blob_fails(
     source.write_bytes(b"original")
     with pytest.raises(CorruptObjectError):
         await store.put_file(source)
-    assert await store.get(digest.sha256) == b"rotten"
+    assert store.path(digest.sha256).read_bytes() == b"rotten"
 
 
 def test_check_same_content_distinguishes_collision_from_corruption(
@@ -115,10 +115,49 @@ def test_specific_errors_are_vault_errors() -> None:
 
 
 async def test_get_missing_object_fails(store: ObjectStore) -> None:
-    missing = "0" * 64
-    assert not store.has(missing)
+    missing = Digest("0" * 64, 1)
+    assert not store.has(missing.sha256)
     with pytest.raises(VaultError, match="no object 0000"):
         await store.get(missing)
+
+
+async def test_get_corrupt_object_fails(store: ObjectStore) -> None:
+    digest = await store.put_bytes(b"original")
+    overwrite_blob(store, digest.sha256, b"replaced")
+    with pytest.raises(CorruptObjectError) as info:
+        await store.get(digest)
+    assert info.value.actual == digest_bytes(b"replaced").sha256
+
+
+async def test_get_takes_the_file_when_the_blob_is_missing_or_corrupt(
+    store: ObjectStore, tmp_path: Path
+) -> None:
+    digest = await store.put_bytes(b"content")
+    source = tmp_path / "doc.txt"
+    source.write_bytes(b"content")
+    assert await store.get(digest, source) == b"content"
+    store.path(digest.sha256).unlink()
+    assert await store.get(digest, source) == b"content"
+    await store.put_bytes(b"content")
+    overwrite_blob(store, digest.sha256, b"rotten!")
+    assert await store.get(digest, source) == b"content"
+
+
+@pytest.mark.parametrize("file_content", [None, b"edited"])
+async def test_get_reports_lost_bytes_when_the_file_differs_too(
+    store: ObjectStore, tmp_path: Path, file_content: bytes | None
+) -> None:
+    digest = await store.put_bytes(b"content")
+    store.path(digest.sha256).unlink()
+    source = tmp_path / "doc.txt"
+    if file_content is not None:
+        source.write_bytes(file_content)
+    with pytest.raises(VaultError) as info:
+        await store.get(digest, source)
+    assert str(info.value) == (
+        f"no object {digest.sha256} in {store.root}; {source} does not "
+        "have these bytes either, so they are lost"
+    )
 
 
 async def test_check_passes_for_intact_blob(store: ObjectStore) -> None:

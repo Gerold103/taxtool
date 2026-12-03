@@ -45,7 +45,7 @@ async def test_root_is_the_digest_of_the_root_listing(
     store: ObjectStore,
 ) -> None:
     root = await write_tree(store, Manifest({"docs/x.pdf": A}))
-    data = await store.get(root.sha256)
+    data = await store.get(root)
     assert digest_bytes(data) == root
     leaf = Tree({"x.pdf": TreeEntry(EntryKind.FILE, A)}).to_yaml().encode()
     assert Tree.from_yaml(data.decode()).entries == {
@@ -86,8 +86,8 @@ async def test_non_ascii_names_round_trip(store: ObjectStore) -> None:
     manifest = Manifest({"docs/Rechnung Müller.pdf": A})
     root = await write_tree(store, manifest)
     assert await read_tree(store, root) == manifest
-    docs = Tree.from_yaml((await store.get(root.sha256)).decode())
-    listing = await store.get(docs.entries["docs"].digest.sha256)
+    docs = Tree.from_yaml((await store.get(root)).decode())
+    listing = await store.get(docs.entries["docs"].digest)
     assert "Müller" in listing.decode()
 
 
@@ -169,7 +169,7 @@ async def test_hand_written_objects_are_read(store: ObjectStore) -> None:
 
 async def test_missing_object_is_reported(store: ObjectStore) -> None:
     root = await write_tree(store, Manifest({"docs/x.pdf": A}))
-    child = Tree.from_yaml((await store.get(root.sha256)).decode())
+    child = Tree.from_yaml((await store.get(root)).decode())
     store.path(child.entries["docs"].digest.sha256).unlink()
     with pytest.raises(VaultError, match="no object"):
         await read_tree(store, root)

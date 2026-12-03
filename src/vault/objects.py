@@ -118,11 +118,41 @@ class ObjectStore:
         """Store a copy of a file; the original is left untouched."""
         return await asyncio.to_thread(self._put_file, source)
 
-    async def get(self, sha256: str) -> bytes:
-        path = self.path(sha256)
+    def _read_blob(self, digest: Digest) -> bytes:
+        path = self.path(digest.sha256)
         if not path.is_file():
-            raise VaultError(f"no object {sha256} in {self.root}")
-        return await asyncio.to_thread(path.read_bytes)
+            raise VaultError(f"no object {digest.sha256} in {self.root}")
+        data = path.read_bytes()
+        actual = digest_bytes(data)
+        if actual.sha256 != digest.sha256:
+            raise CorruptObjectError(digest.sha256, actual.sha256)
+        if actual.size != digest.size:
+            raise VaultError(
+                f"object {digest.sha256} has {actual.size} bytes, not the "
+                f"{digest.size} expected"
+            )
+        return data
+
+    def _get(self, digest: Digest, fallback: Path | None) -> bytes:
+        try:
+            return self._read_blob(digest)
+        except VaultError as problem:
+            if fallback is None:
+                raise
+            if fallback.is_file():
+                data = fallback.read_bytes()
+                if digest_bytes(data) == digest:
+                    return data
+            raise VaultError(
+                f"{problem}; {fallback} does not have these bytes either, "
+                "so they are lost"
+            ) from problem
+
+    async def get(self, digest: Digest, fallback: Path | None = None) -> bytes:
+        """The bytes with this digest: the blob, if it still hashes to it,
+        else the file at `fallback`, if that does. A blob that is missing
+        or corrupt is the same case, since neither yields the bytes."""
+        return await asyncio.to_thread(self._get, digest, fallback)
 
     def _check(self, sha256: str) -> None:
         path = self.path(sha256)

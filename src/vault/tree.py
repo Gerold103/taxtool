@@ -23,8 +23,8 @@ from typing import Any
 
 import yaml
 
-from vault.errors import CorruptObjectError, VaultError
-from vault.hashing import Digest, digest_bytes
+from vault.errors import VaultError
+from vault.hashing import Digest
 from vault.manifest import Manifest, check_relpath, parse_digest
 from vault.objects import ObjectStore
 
@@ -151,15 +151,7 @@ async def write_tree(store: ObjectStore, manifest: Manifest) -> Digest:
 async def _read_listing(
     store: ObjectStore, digest: Digest, prefix: str, files: dict[str, Digest]
 ) -> None:
-    data = await store.get(digest.sha256)
-    actual = digest_bytes(data)
-    if actual.sha256 != digest.sha256:
-        raise CorruptObjectError(digest.sha256, actual.sha256)
-    if actual.size != digest.size:
-        raise VaultError(
-            f"tree object {digest.sha256} has {actual.size} bytes, "
-            f"its parent lists {digest.size}"
-        )
+    data = await store.get(digest)
     try:
         text = data.decode()
     except UnicodeDecodeError as error:

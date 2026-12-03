@@ -93,7 +93,7 @@ async def test_seal_stores_the_bytes_of_every_listed_file(
     store = object_store(home)
     manifest = await tree.read_tree(store, status.seal.record.tree)
     for path, digest in manifest.files.items():
-        assert await store.get(digest.sha256) == (root / path).read_bytes()
+        assert await store.get(digest) == (root / path).read_bytes()
     key = manifest.files[".app/.vault/authorities/local/key"]
     assert is_read_only(store.path(key.sha256))
 
@@ -106,7 +106,7 @@ async def test_sealed_bytes_survive_a_later_change(
     invoice.write_bytes(b"%PDF-1.7\nrewritten\n")
     manifest = await tree.read_tree(object_store(home), status.seal.record.tree)
     sealed = manifest.files["docs/2026/inv.pdf"]
-    assert await object_store(home).get(sealed.sha256) == b"%PDF-1.7\n"
+    assert await object_store(home).get(sealed) == b"%PDF-1.7\n"
 
 
 async def test_unchanged_file_is_not_copied_again(
