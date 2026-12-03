@@ -25,7 +25,6 @@ the ProofStatus of each authority it asked.
 
 import asyncio
 import os
-import shutil
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -47,6 +46,7 @@ from vault.events import (
 from vault.hashing import Digest, digest_bytes, is_sha256_hex
 from vault.manifest import Manifest, parse_digest
 from vault.objects import READ_ONLY, ObjectStore
+from vault.removal import remove_tree
 from vault.scan import scan_files
 from vault.tree import check_path_component
 
@@ -314,7 +314,7 @@ async def create_seal(
         f"{n}: {p.why}" for n, p in proofs.items() if isinstance(p, Failed)
     ]
     if len(failures) == len(proofs):
-        await asyncio.to_thread(shutil.rmtree, seal.dir)
+        await asyncio.to_thread(remove_tree, seal.dir, home)
         raise VaultError(
             f"seal {seal_id}: no authority accepted it: {'; '.join(failures)}"
         )

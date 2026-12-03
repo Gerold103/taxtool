@@ -138,6 +138,13 @@ because they are the vocabulary of the module.
 - Errors: raise specific exceptions from a small hierarchy per package
   (`VaultError`, `TaxError`), with messages an end user can act on. Never
   swallow an exception without handling it.
+- Deletion goes through `vault.removal`: `remove_tree(path, inside)` and
+  `remove_file(path, inside)` delete only strictly below `inside`, never
+  the filesystem root, a directory directly under it or the user's home,
+  and raise `RuntimeError` otherwise, since a wrong path is a bug. The
+  vault names its home, the application the business directory. ruff
+  bans `shutil.rmtree` and the `os` deletions elsewhere under `src/`, and
+  `check.sh` greps for the `Path` methods.
 - Paths are `pathlib.Path`, hashes are lowercase hex `str`, money is
   `decimal.Decimal`, times are timezone-aware `datetime` in UTC.
 - Source files are ASCII only. Non-ASCII appears solely in test data that

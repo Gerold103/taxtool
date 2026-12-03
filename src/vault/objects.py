@@ -31,6 +31,7 @@ from vault.hashing import (
     digest_stream,
     is_sha256_hex,
 )
+from vault.removal import remove_file
 
 READ_ONLY = stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH
 
@@ -74,7 +75,7 @@ class ObjectStore:
             try:
                 check_same_content(blob, temp, sha256)
             finally:
-                temp.unlink()
+                remove_file(temp, self.root)
             return
         blob.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(temp, READ_ONLY)

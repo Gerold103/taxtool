@@ -22,6 +22,7 @@ from vault.authorities.opentimestamps import OpenTimestampsAuthority
 from vault.authorities.rfc3161 import Rfc3161Authority
 from vault.errors import VaultError
 from vault.events import AUTHORITIES_DIR
+from vault.removal import remove_tree
 from vault.tree import check_path_component
 
 AUTHORITY_FILE = "authority.yaml"
@@ -183,10 +184,10 @@ def _create_authority(
             _write_file(directory, file)
         return _load_authority(directory)
     except OSError as exc:
-        shutil.rmtree(directory, ignore_errors=True)
+        remove_tree(directory, home)
         raise VaultError(f"authority {name}: {exc}") from exc
     except VaultError:
-        shutil.rmtree(directory, ignore_errors=True)
+        remove_tree(directory, home)
         raise
 
 
