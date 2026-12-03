@@ -12,6 +12,8 @@ to the application.
       seals/<NNNNNN>/proof/<authority>/   one proof per authority asked
       authorities/<name>/authority.yaml   type, settings, enabled flag
       authorities/<name>/<material>   key, certificate chain
+      var/objects/                    a blob before it is renamed in
+      var/authorities/<name>/         an authority before it is moved in
       cache                           stat cache of the last scan
 
 The vault works with three kinds of things. A blob is a piece of content
@@ -33,8 +35,9 @@ directory name and the file name joined, which is how anyone checks a
 blob without the tool. What the bytes are is a property of whatever
 names the blob, not of the blob: a file of the data root through a tree
 entry of kind `file`, a tree object through a tree entry of kind `tree`.
-Writing is atomic: the content goes to a temporary file that is renamed
-into place, so a crash never leaves a half blob under a valid name.
+Writing is atomic: the content goes to a temporary file under
+`var/objects/` that is renamed into place, so a crash never leaves a
+half blob under a valid name.
 Storing content whose blob already exists re-reads that blob; if it no
 longer hashes to its name the store reports it corrupt, and if it is
 intact but differs from the new content the store reports a hash
@@ -131,13 +134,14 @@ read-only and never changed. Its time is UTC, since it is for the
 authorities.
 
 A seal's tree lists every regular file under the data root except
-`objects/` and `cache` in the home, the paths the caller excludes, and
-the seal's own directory, which does not exist when the tree is written
-and which the next seal is the first to cover. Symbolic links and special
-files are errors. The newest seal is therefore protected by its proofs
-alone; every older seal, every authority directory and every file of the
-caller is protected by the tree of the seal after it, and every blob by
-the tree entry or tree object that names it.
+`objects/`, `var/` and `cache` in the home, the paths the caller
+excludes, and the seal's own directory, which does not exist when the
+tree is written and which the next seal is the first to cover. Symbolic
+links and special files are errors. The newest seal is therefore
+protected by its proofs alone; every older seal, every authority
+directory and every file of the caller is protected by the tree of the
+seal after it, and every blob by the tree entry or tree object that
+names it.
 
 Creating a seal asks every enabled authority and requires at least one
 to accept the root hash, complete or pending; if none does, the seal
@@ -170,6 +174,12 @@ The material next to it depends on the type: `local-hmac-sha256` has
 setting `url`; `opentimestamps` has no material and the settings
 `calendar` and `explorer`. `enabled` defaults to true when absent.
 
+A new authority is built under `var/authorities/<name>/`, with its
+config and its files, and loaded there as every later run will load it;
+only then is the directory moved into `authorities/` in one rename. So
+`authorities/` never receives a directory that does not load, and a
+creation that fails leaves nothing behind.
+
 The directory serves new work only. Creating a seal asks every enabled
 authority in it, and completing a pending proof takes the explorer from
 it, while the calendar comes from the pending attestation inside the
@@ -188,6 +198,15 @@ authority removed and which makes nothing unverifiable.
 time and hash, so that an unchanged file is not hashed again. It is
 derived data: deleting it costs one full scan and changes nothing else.
 No seal covers it.
+
+## Scratch space
+
+`var/` holds what is being built: `var/objects/` a blob until it is
+renamed into the store, `var/authorities/<name>/` an authority directory
+until it is moved into place. Each user of `var/` empties its own
+directory before it starts, so whatever a crash left there is gone at
+the next use and the owner never cleans internal leftovers. Nothing
+reads `var/` and no seal covers it.
 
 ## Changes since a seal
 

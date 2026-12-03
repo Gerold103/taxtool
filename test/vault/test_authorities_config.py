@@ -5,7 +5,7 @@ import pytest
 import yaml
 
 from support.local_tsa import CHAIN
-from vault.authorities import local_hmac, opentimestamps, rfc3161
+from vault.authorities import Complete, local_hmac, opentimestamps, rfc3161
 from vault.authorities.config import (
     AUTHORITY_FILE,
     AUTHORITY_TYPES,
@@ -27,6 +27,7 @@ from vault.authorities.opentimestamps import OpenTimestampsAuthority
 from vault.authorities.rfc3161 import CHAIN_FILE, Rfc3161Authority
 from vault.errors import VaultError
 from vault.hashing import digest_bytes
+from vault.seal import VAR_DIR
 
 ROOT = digest_bytes(b"root record").sha256
 NOW = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)
@@ -66,6 +67,11 @@ async def create_ots(home: Path, name: str = "ots") -> ConfiguredAuthority:
     return await create_authority(
         home, name, AuthorityConfig(opentimestamps.TYPE, False, OTS_SETTINGS)
     )
+
+
+def scratch_is_empty(home: Path) -> bool:
+    scratch = home / VAR_DIR
+    return not scratch.exists() or list(scratch.iterdir()) == []
 
 
 def test_every_type_names_its_class() -> None:
@@ -230,7 +236,22 @@ async def test_a_refused_create_leaves_nothing_behind(
     with pytest.raises(VaultError, match=problem):
         await create_authority(home, "new", config, files)
     assert not authority_dir(home, "new").exists()
+    assert scratch_is_empty(home)
     assert await collect_authorities(home) == []
+
+
+async def test_a_created_authority_works_from_its_directory(
+    home: Path, tmp_path: Path
+) -> None:
+    leftover = home / VAR_DIR / "authorities" / "old" / "key"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_bytes(b"from a crash")
+    created = await create_local(home)
+    assert scratch_is_empty(home)
+    assert not leftover.exists()
+    proof = tmp_path / "proof"
+    proof.mkdir()
+    assert await created.authority.stamp(ROOT, NOW, proof) == Complete(NOW)
 
 
 @pytest.mark.parametrize("name", ["", "a/b", "..", "."])

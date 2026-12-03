@@ -9,7 +9,7 @@ import yaml
 
 from support.local_calendar import LocalCalendar
 from support.local_explorer import LocalExplorer
-from support.seals import HEIGHT, LATER, MINED, NOW, object_store
+from support.seals import HEIGHT, LATER, MINED, NOW
 from vault.authorities import Complete, Pending, local_hmac
 from vault.authorities.config import (
     AuthorityConfig,
@@ -41,11 +41,13 @@ from vault.events import (
 )
 from vault.hashing import digest_bytes
 from vault.seal import (
+    VAR_DIR,
     Failed,
     Seal,
     abandon_proof,
     complete_proofs,
     create_seal,
+    object_store,
 )
 from vault.tree import read_tree
 from vault.verify import Finding, check_status, verify_history
@@ -85,6 +87,17 @@ async def test_status_before_any_seal_lists_every_file_as_new(
         FileAdded("log/l.yaml"),
         AuthorityAdded("local"),
     ]
+
+
+async def test_status_ignores_the_scratch_space(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    await create_seal(root, home, [local_authority], NOW)
+    leftover = home / VAR_DIR / "authorities" / "new" / "key"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_bytes(b"half")
+    status = await check_status(root, home, [local_authority])
+    assert status.events == []
 
 
 async def test_status_right_after_a_seal_reports_no_changes(

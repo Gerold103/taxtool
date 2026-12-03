@@ -1,9 +1,10 @@
 """Content-addressed object store: one read-only file per distinct blob.
 
 Blobs live at `<root>/ab/cdef...` named by their SHA-256. Writing is
-atomic (temporary file, then rename), so a crash never leaves a half
-blob under a valid name, and stored files are made read-only so that an
-accidental edit fails loudly instead of silently corrupting history.
+atomic (temporary file in a scratch directory, then rename), so a crash
+never leaves a half blob under a valid name, and stored files are made
+read-only so that an accidental edit fails loudly instead of silently
+corrupting history.
 
 The hash is the identity of the content, as it is for every manifest,
 seal and auditor check above this layer. Storing content whose blob
@@ -52,8 +53,12 @@ def check_same_content(blob: Path, incoming: Path, sha256: str) -> None:
 
 
 class ObjectStore:
-    def __init__(self, root: Path) -> None:
+    """Blobs under `root`; `scratch` is where a blob is written before it
+    is renamed into place, and must be on the same filesystem."""
+
+    def __init__(self, root: Path, scratch: Path) -> None:
         self.root = root
+        self.scratch = scratch
 
     def path(self, sha256: str) -> Path:
         return self.root / blob_relpath(sha256)
@@ -61,9 +66,20 @@ class ObjectStore:
     def has(self, sha256: str) -> bool:
         return self.path(sha256).is_file()
 
+    def _clear_scratch(self) -> None:
+        if not self.scratch.is_dir():
+            return
+        for leftover in self.scratch.iterdir():
+            remove_file(leftover, self.scratch)
+
+    async def clear_scratch(self) -> None:
+        """Remove what a crash left half written; called once before a
+        run of puts, so that nothing piles up in the scratch directory."""
+        await asyncio.to_thread(self._clear_scratch)
+
     def _temp_file(self) -> Path:
-        self.root.mkdir(parents=True, exist_ok=True)
-        handle, name = tempfile.mkstemp(prefix="incoming-", dir=self.root)
+        self.scratch.mkdir(parents=True, exist_ok=True)
+        handle, name = tempfile.mkstemp(prefix="blob-", dir=self.scratch)
         os.close(handle)
         return Path(name)
 
@@ -75,7 +91,7 @@ class ObjectStore:
             try:
                 check_same_content(blob, temp, sha256)
             finally:
-                remove_file(temp, self.root)
+                remove_file(temp, self.scratch)
             return
         blob.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(temp, READ_ONLY)

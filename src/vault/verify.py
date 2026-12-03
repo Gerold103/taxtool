@@ -31,14 +31,15 @@ from vault.objects import ObjectStore
 from vault.scan import compare_manifests, scan_files
 from vault.seal import (
     CACHE_FILE,
-    OBJECTS_DIR,
     Seal,
     SealStatus,
     authorities_by_name,
     home_relative_to_root,
     latest_seal,
     load_seal,
+    object_store,
     seal_ids,
+    unsealed_paths,
     verify_proofs,
 )
 from vault.tree import read_tree
@@ -80,14 +81,12 @@ async def _changes_since(
     working tree, with the store, the cache and the newest seal's own
     directory left out. Before the first seal every file is new."""
     inside = home_relative_to_root(root, home)
-    left_out = [*exclude, str(inside / OBJECTS_DIR), str(inside / CACHE_FILE)]
+    left_out = [*exclude, *unsealed_paths(inside)]
     if newest is None:
         sealed = Manifest()
     else:
         left_out.append(str(inside / SEALS_DIR / newest.dir.name))
-        sealed = await read_tree(
-            ObjectStore(home / OBJECTS_DIR), newest.record.tree
-        )
+        sealed = await read_tree(object_store(home), newest.record.tree)
     current = await scan_files(root, left_out, home / CACHE_FILE)
     return classify_changes(compare_manifests(sealed, current), sealed, inside)
 
@@ -191,7 +190,7 @@ async def verify_history(
     seals' trees list, verify every proof offline, and report the
     changes since the newest seal whose tree could be read."""
     named = authorities_by_name(authorities)
-    store = ObjectStore(home / OBJECTS_DIR)
+    store = object_store(home)
     present = seal_ids(home)
     findings: list[Finding] = []
     statuses: list[SealStatus] = []

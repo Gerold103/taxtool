@@ -11,7 +11,8 @@ from vault.objects import ObjectStore, check_same_content
 
 @pytest.fixture
 def store(tmp_path: Path) -> ObjectStore:
-    return ObjectStore(tmp_path / "vault" / "objects")
+    home = tmp_path / "vault"
+    return ObjectStore(home / "objects", home / "var" / "objects")
 
 
 def overwrite_blob(store: ObjectStore, sha256: str, data: bytes) -> None:
@@ -146,7 +147,7 @@ async def test_iter_lists_only_blobs(store: ObjectStore) -> None:
 
 
 def test_iter_on_missing_root_is_empty(tmp_path: Path) -> None:
-    assert list(ObjectStore(tmp_path / "none")) == []
+    assert list(ObjectStore(tmp_path / "none", tmp_path / "scratch")) == []
 
 
 async def test_no_temporary_files_remain_after_duplicates_and_errors(
@@ -157,5 +158,18 @@ async def test_no_temporary_files_remain_after_duplicates_and_errors(
     overwrite_blob(store, digest.sha256, b"b")
     with pytest.raises(CorruptObjectError):
         await store.put_bytes(b"a")
-    leftovers = [p for p in store.root.iterdir() if p.is_file()]
-    assert leftovers == []
+    assert list(store.scratch.iterdir()) == []
+    assert [p.name for p in store.root.iterdir()] == [digest.sha256[:2]]
+
+
+async def test_clear_scratch_removes_what_a_crash_left(
+    store: ObjectStore,
+) -> None:
+    await store.clear_scratch()
+    store.scratch.mkdir(parents=True)
+    (store.scratch / "blob-abc").write_bytes(b"half")
+    (store.scratch / "blob-def").write_bytes(b"written")
+    await store.clear_scratch()
+    assert list(store.scratch.iterdir()) == []
+    await store.put_bytes(b"whole")
+    assert list(store.scratch.iterdir()) == []

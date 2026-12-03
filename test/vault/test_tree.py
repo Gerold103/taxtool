@@ -24,7 +24,8 @@ C = digest_bytes(b"c")
 
 @pytest.fixture
 def store(tmp_path: Path) -> ObjectStore:
-    return ObjectStore(tmp_path / "vault" / "objects")
+    home = tmp_path / "vault"
+    return ObjectStore(home / "objects", home / "var" / "objects")
 
 
 async def test_write_then_read_round_trips(store: ObjectStore) -> None:
@@ -68,7 +69,7 @@ async def test_unchanged_subtrees_are_shared(store: ObjectStore) -> None:
 async def test_same_manifest_gives_same_root_in_another_store(
     tmp_path: Path, store: ObjectStore
 ) -> None:
-    other = ObjectStore(tmp_path / "other")
+    other = ObjectStore(tmp_path / "other", tmp_path / "other-scratch")
     manifest = Manifest({"docs/x.pdf": A, "log/l.yaml": B})
     assert await write_tree(store, manifest) == await write_tree(
         other, manifest

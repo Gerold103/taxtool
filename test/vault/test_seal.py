@@ -7,15 +7,7 @@ import yaml
 
 from support.local_calendar import LocalCalendar
 from support.local_explorer import LocalExplorer
-from support.seals import (
-    HEIGHT,
-    HOME,
-    LATER,
-    MINED,
-    NOW,
-    is_read_only,
-    object_store,
-)
+from support.seals import HEIGHT, HOME, LATER, MINED, NOW, is_read_only
 from vault import tree
 from vault.authorities import Complete, Pending
 from vault.authorities.local_hmac import TOKEN_FILE, LocalHmacAuthority
@@ -36,7 +28,7 @@ from vault.manifest import Manifest
 from vault.scan import compare_manifests, scan_files
 from vault.seal import (
     CACHE_FILE,
-    OBJECTS_DIR,
+    VAR_DIR,
     Abandoned,
     Failed,
     SealRecord,
@@ -46,8 +38,10 @@ from vault.seal import (
     create_seal,
     latest_seal,
     load_seal,
+    object_store,
     proof_dir,
     seal_ids,
+    unsealed_paths,
 )
 
 A = digest_bytes(b"a")
@@ -72,10 +66,14 @@ async def test_first_seal_records_tree_time_and_authorities(
     assert (proof_dir(seal, "local") / TOKEN_FILE).is_file()
 
 
-async def test_tree_covers_data_and_home_but_not_store_and_cache(
+async def test_tree_covers_data_and_home_but_not_store_scratch_and_cache(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
+    leftover = home / VAR_DIR / "objects" / "blob-abc"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_bytes(b"half")
     status = await create_seal(root, home, [local_authority], NOW)
+    assert not leftover.exists()
     manifest = await tree.read_tree(object_store(home), status.seal.record.tree)
     assert set(manifest.files) == {
         "config.yaml",
@@ -437,8 +435,7 @@ async def test_a_seals_own_files_are_changes_against_its_own_tree(
         log.write("- two\n")
 
     sealed = await tree.read_tree(object_store(home), status.seal.record.tree)
-    exclude = [str(HOME / OBJECTS_DIR), str(HOME / CACHE_FILE)]
-    now = await scan_files(root, exclude)
+    now = await scan_files(root, unsealed_paths(HOME))
     events = classify_changes(compare_manifests(sealed, now), sealed, HOME)
     assert events == [
         ProofCompleted(1, "local"),

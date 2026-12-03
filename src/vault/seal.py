@@ -52,6 +52,7 @@ from vault.tree import check_path_component
 
 VERSION = 1
 OBJECTS_DIR = "objects"
+VAR_DIR = "var"
 CACHE_FILE = "cache"
 # Seal directories sort by name, so ids are zero-padded. Six digits is
 # one seal a day for 2700 years.
@@ -222,6 +223,21 @@ def home_relative_to_root(root: Path, home: Path) -> PurePosixPath:
     return check_home(PurePosixPath(relative.as_posix()))
 
 
+def object_store(home: Path) -> ObjectStore:
+    return ObjectStore(home / OBJECTS_DIR, home / VAR_DIR / OBJECTS_DIR)
+
+
+def unsealed_paths(inside: PurePosixPath) -> list[str]:
+    """The paths of the home that no seal's tree lists: the store, which
+    is reached by hash, the scratch space, and the cache, which is derived
+    data. `inside` is the home relative to the data root."""
+    return [
+        str(inside / OBJECTS_DIR),
+        str(inside / VAR_DIR),
+        str(inside / CACHE_FILE),
+    ]
+
+
 def authorities_by_name(
     authorities: Sequence[Authority],
 ) -> dict[str, Authority]:
@@ -278,22 +294,20 @@ async def create_seal(
     """Scan the data root, store the bytes of its files and its tree,
     write the next seal record and ask every authority to stamp it.
 
-    `exclude` lists paths relative to `root` to leave out of the tree; the
-    object store and the stat cache are always left out, because the store
-    is reached by hash and the cache is derived data. The seal is kept if
-    at least one authority accepts the root hash, and removed again with
-    an error naming every failure if none does.
+    `exclude` lists paths relative to `root` to leave out of the tree, on
+    top of the home's unsealed paths. The seal is kept if at least one
+    authority accepts the root hash, and removed again with an error
+    naming every failure if none does.
     """
     if not authorities:
         raise VaultError("sealing needs at least one authority")
     named = authorities_by_name(authorities)
     inside = home_relative_to_root(root, home)
     now = check_time(now)
-    store = ObjectStore(home / OBJECTS_DIR)
+    store = object_store(home)
+    await store.clear_scratch()
     manifest = await scan_files(
-        root,
-        [*exclude, str(inside / OBJECTS_DIR), str(inside / CACHE_FILE)],
-        home / CACHE_FILE,
+        root, [*exclude, *unsealed_paths(inside)], home / CACHE_FILE
     )
     await copy_files_into_store(store, root, manifest)
     top = await tree.write_tree(store, manifest)

@@ -8,6 +8,7 @@ directory, so this module knows no setting or file of any type.
 """
 
 import asyncio
+import os
 import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -23,6 +24,7 @@ from vault.authorities.rfc3161 import Rfc3161Authority
 from vault.errors import VaultError
 from vault.events import AUTHORITIES_DIR
 from vault.removal import remove_tree
+from vault.seal import VAR_DIR
 from vault.tree import check_path_component
 
 AUTHORITY_FILE = "authority.yaml"
@@ -157,6 +159,13 @@ def _write_file(directory: Path, file: AuthorityFile) -> None:
             target.write_bytes(file.content)
 
 
+def _clear_scratch(home: Path) -> Path:
+    scratch = home / VAR_DIR / AUTHORITIES_DIR
+    if scratch.is_dir():
+        remove_tree(scratch, home)
+    return scratch
+
+
 def _create_authority(
     home: Path,
     name: str,
@@ -170,25 +179,24 @@ def _create_authority(
                 f"authority {name}: {AUTHORITY_FILE} is the config, not a "
                 "file of the type"
             )
+    if directory.exists():
+        raise VaultError(f"authority {name}: {directory} already exists")
+    build = _clear_scratch(home) / name
     try:
-        directory.mkdir(parents=True)
-    except FileExistsError:
-        raise VaultError(
-            f"authority {name}: {directory} already exists"
-        ) from None
-    try:
-        (directory / AUTHORITY_FILE).write_text(
-            config.to_yaml(), encoding="utf-8"
-        )
+        build.mkdir(parents=True)
+        (build / AUTHORITY_FILE).write_text(config.to_yaml(), encoding="utf-8")
         for file in files:
-            _write_file(directory, file)
-        return _load_authority(directory)
+            _write_file(build, file)
+        _load_authority(build)
+        directory.parent.mkdir(exist_ok=True)
+        os.rename(build, directory)
     except OSError as exc:
-        remove_tree(directory, home)
         raise VaultError(f"authority {name}: {exc}") from exc
-    except VaultError:
-        remove_tree(directory, home)
-        raise
+    finally:
+        _clear_scratch(home)
+    # Loaded again from its final place: the authority remembers the
+    # paths of its files.
+    return _load_authority(directory)
 
 
 async def create_authority(
@@ -197,8 +205,8 @@ async def create_authority(
     config: AuthorityConfig,
     files: Sequence[AuthorityFile] = (),
 ) -> ConfiguredAuthority:
-    """Create `authorities/NAME/` with the config and the files, and load
-    the authority from it as every later run will. If the type rejects
-    what was written, the directory is removed again and nothing is left
-    behind."""
+    """Create `authorities/NAME/` with the config and the files. The
+    directory is built under the home's scratch space and loaded there as
+    every later run will load it, then moved into place in one rename, so
+    `authorities/` never receives a directory that does not load."""
     return await asyncio.to_thread(_create_authority, home, name, config, files)
