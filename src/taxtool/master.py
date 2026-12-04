@@ -10,17 +10,16 @@ value it could not read is left out of the data.
 
 import asyncio
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from taxtool.business import tax_dir
-from taxtool.check import Finding
+from taxtool.check import PLACEHOLDER, Finding, YamlChecks, child_key
 from taxtool.errors import TaxError
-from taxtool.yamlfile import read_yaml_file
 
 MASTER_DIR = "master"
 BUSINESS_FILE = "business.yaml"
@@ -28,11 +27,9 @@ ADDRESSES_FILE = "addresses.yaml"
 COUNTERPARTIES_FILE = "counterparties.yaml"
 ACCOUNTS_FILE = "accounts.yaml"
 VERSION = 1
-PLACEHOLDER = "<replace>"
 BUSINESS_KINDS = ("freiberuf", "gewerbe")
 PROFIT_METHODS = ("euer",)
 ACCOUNT_KINDS = ("bank", "cash", "service", "crypto")
-_ID = re.compile(r"[a-z][a-z0-9-]{0,62}")
 _IBAN = re.compile(r"[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}")
 _CURRENCY = re.compile(r"[A-Z][A-Z0-9]{2,9}")
 
@@ -94,16 +91,6 @@ class MasterData:
     accounts: Mapping[str, Account]
 
 
-def is_id(value: object) -> bool:
-    """1 to 63 characters from a-z, 0-9 and hyphen, starting with a letter
-    and not ending with a hyphen."""
-    return (
-        isinstance(value, str)
-        and _ID.fullmatch(value) is not None
-        and not value.endswith("-")
-    )
-
-
 def is_iban(value: str) -> bool:
     """Shape and mod-97 check digits of an IBAN without spaces."""
     if _IBAN.fullmatch(value) is None:
@@ -114,83 +101,21 @@ def is_iban(value: str) -> bool:
 
 
 @dataclass
-class _Reader:
+class _MasterChecks(YamlChecks):
     """Reads the four files in order. The ids declared by `addresses.yaml`
     and `counterparties.yaml` are kept for the references the later files
     make, and are None when the file was too broken to say which ids it
     declares, in which case the references are not checked."""
 
-    tax: Path
-    findings: list[Finding] = field(default_factory=list)
     address_ids: set[str] | None = None
     counterparty_ids: set[str] | None = None
 
-    def note(self, where: str, what: str) -> None:
-        self.findings.append(Finding(where, what))
+    def master_file(self, file_name: str) -> dict[str, Any] | None:
+        return self.mapping(f"{MASTER_DIR}/{file_name}", VERSION)
 
-    def mapping(self, file_name: str) -> dict[str, Any] | None:
-        """The file's top-level mapping of the expected version."""
-        where = f"{MASTER_DIR}/{file_name}"
-        try:
-            data = read_yaml_file(self.tax / MASTER_DIR / file_name)
-        except TaxError as error:
-            self.note(where, str(error))
-            return None
-        if not isinstance(data, dict):
-            self.note(where, "must be a mapping")
-            return None
-        if data.get("version") != VERSION:
-            self.note(where, f"version must be {VERSION}")
-            return None
-        return {str(key): value for key, value in data.items()}
-
-    def fields(
-        self,
-        where: str,
-        data: Mapping[str, Any],
-        required: Sequence[str],
-        optional: Sequence[str] = (),
-    ) -> bool:
-        """Every required key present and no unknown one; the values are
-        checked by the caller."""
-        complete = True
-        for key in required:
-            if key not in data:
-                self.note(where, f"{key} is missing")
-                complete = False
-        for key in data:
-            if key not in required and key not in optional:
-                self.note(where, f"unknown field {key!r}")
-        return complete
-
-    def text(self, where: str, data: Mapping[str, Any], key: str) -> str | None:
-        """A required text value; None when absent, which `fields` has
-        already noted, or wrong."""
-        if key not in data:
-            return None
-        value = data[key]
-        if not isinstance(value, str) or not value.strip():
-            self.note(f"{where}.{key}", "must be text")
-            return None
+    def day(self, key: str, value: Any) -> date | None:
         if value == PLACEHOLDER:
-            self.note(f"{where}.{key}", "placeholder left from init")
-        return value
-
-    def choice(
-        self,
-        where: str,
-        data: Mapping[str, Any],
-        key: str,
-        allowed: Sequence[str],
-    ) -> str | None:
-        value = self.text(where, data, key)
-        if value is not None and value != PLACEHOLDER and value not in allowed:
-            self.note(f"{where}.{key}", f"must be one of {', '.join(allowed)}")
-        return value
-
-    def day(self, where: str, value: Any) -> date | None:
-        if value == PLACEHOLDER:
-            self.note(where, "placeholder left from init")
+            self.note(key, "placeholder left from init")
             return None
         if isinstance(value, str):
             try:
@@ -199,39 +124,18 @@ class _Reader:
                 pass
         elif type(value) is date:
             return value
-        self.note(where, "must be a date, YYYY-MM-DD")
+        self.note(key, "must be a date, YYYY-MM-DD")
         return None
 
-    def by_id(
-        self, where: str, data: Mapping[str, Any], key: str
-    ) -> dict[str, Any] | None:
-        """The mapping under `key` with every key a valid id; None when
-        there is no such mapping."""
-        if key not in data:
-            return None
-        items = data[key]
-        if not isinstance(items, dict):
-            self.note(f"{where}.{key}", "must be a mapping by id")
-            return None
-        for name in items:
-            if not is_id(name):
-                self.note(
-                    f"{where}.{key}",
-                    f"{name!r} is not an id: 1 to 63 of a-z, 0-9 and "
-                    "hyphen, starting with a letter, not ending with a "
-                    "hyphen",
-                )
-        return {str(name): item for name, item in items.items() if is_id(name)}
-
     def address_periods(
-        self, where: str, value: Any
+        self, key: str, value: Any
     ) -> tuple[AddressPeriod, ...]:
         if not isinstance(value, list):
-            self.note(where, "must be a list of periods")
+            self.note(key, "must be a list of periods")
             return ()
         periods = []
         for index, item in enumerate(value):
-            here = f"{where}[{index}]"
+            here = f"{key}[{index}]"
             if not isinstance(item, dict):
                 self.note(here, "must be a mapping with address and from")
                 continue
@@ -256,19 +160,28 @@ class _Reader:
             periods.append(AddressPeriod(address, start, end))
         return tuple(periods)
 
+    def postal_code(self, key: str, data: Mapping[str, Any]) -> str | None:
+        if "postal_code" in data and not isinstance(data["postal_code"], str):
+            self.note(
+                child_key(key, "postal_code"),
+                "must be text: quote it, since YAML reads a leading zero "
+                "away from a number",
+            )
+            return None
+        return self.text(key, data, "postal_code")
+
     def addresses(self) -> dict[str, Address]:
-        where = f"{MASTER_DIR}/{ADDRESSES_FILE}"
-        data = self.mapping(ADDRESSES_FILE)
+        data = self.master_file(ADDRESSES_FILE)
         if data is None:
             return {}
-        self.fields(where, data, ("version", "addresses"))
-        items = self.by_id(where, data, "addresses")
+        self.fields("", data, ("version", "addresses"))
+        items = self.by_id("", data, "addresses")
         if items is None:
             return {}
         self.address_ids = set(items)
         addresses: dict[str, Address] = {}
         for name, item in items.items():
-            here = f"{where}: addresses.{name}"
+            here = f"addresses.{name}"
             if not isinstance(item, dict):
                 self.note(here, "must be a mapping")
                 continue
@@ -285,36 +198,25 @@ class _Reader:
                 )
         return addresses
 
-    def postal_code(self, where: str, data: Mapping[str, Any]) -> str | None:
-        if "postal_code" in data and not isinstance(data["postal_code"], str):
-            self.note(
-                f"{where}.postal_code",
-                "must be text: quote it, since YAML reads a leading zero "
-                "away from a number",
-            )
-            return None
-        return self.text(where, data, "postal_code")
-
-    def timezone(self, where: str, data: Mapping[str, Any]) -> ZoneInfo | None:
-        name = self.text(where, data, "timezone")
+    def timezone(self, data: Mapping[str, Any]) -> ZoneInfo | None:
+        name = self.text("", data, "timezone")
         if name is None:
             return None
         try:
             return ZoneInfo(name)
         except (ZoneInfoNotFoundError, ValueError):
             self.note(
-                f"{where}.timezone",
+                "timezone",
                 f"{name!r} is not an IANA zone name such as Europe/Berlin",
             )
             return None
 
     def business(self) -> Business | None:
-        where = f"{MASTER_DIR}/{BUSINESS_FILE}"
-        data = self.mapping(BUSINESS_FILE)
+        data = self.master_file(BUSINESS_FILE)
         if data is None:
             return None
         self.fields(
-            where,
+            "",
             data,
             (
                 "version",
@@ -327,23 +229,18 @@ class _Reader:
                 "addresses",
             ),
         )
-        name = self.text(where, data, "name")
-        owner = self.text(where, data, "owner")
-        kind = self.choice(where, data, "kind", BUSINESS_KINDS)
-        tax_number = self.text(where, data, "tax_number")
-        profit_method = self.choice(
-            where, data, "profit_method", PROFIT_METHODS
-        )
-        timezone = self.timezone(where, data)
+        name = self.text("", data, "name")
+        owner = self.text("", data, "owner")
+        kind = self.choice("", data, "kind", BUSINESS_KINDS)
+        tax_number = self.text("", data, "tax_number")
+        profit_method = self.choice("", data, "profit_method", PROFIT_METHODS)
+        timezone = self.timezone(data)
         periods: tuple[AddressPeriod, ...] = ()
         if "addresses" in data:
-            periods = self.address_periods(
-                f"{where}: addresses", data["addresses"]
-            )
+            periods = self.address_periods("addresses", data["addresses"])
             if periods and all(p.end is not None for p in periods):
                 self.note(
-                    f"{where}: addresses",
-                    "no address is in use: every period has a to",
+                    "addresses", "no address is in use: every period has a to"
                 )
         if (
             None in (name, owner, kind, tax_number, profit_method, timezone)
@@ -361,18 +258,17 @@ class _Reader:
         )
 
     def counterparties(self) -> dict[str, Counterparty]:
-        where = f"{MASTER_DIR}/{COUNTERPARTIES_FILE}"
-        data = self.mapping(COUNTERPARTIES_FILE)
+        data = self.master_file(COUNTERPARTIES_FILE)
         if data is None:
             return {}
-        self.fields(where, data, ("version", "counterparties"))
-        items = self.by_id(where, data, "counterparties")
+        self.fields("", data, ("version", "counterparties"))
+        items = self.by_id("", data, "counterparties")
         if items is None:
             return {}
         self.counterparty_ids = set(items)
         counterparties: dict[str, Counterparty] = {}
         for name, item in items.items():
-            here = f"{where}: counterparties.{name}"
+            here = f"counterparties.{name}"
             if not isinstance(item, dict):
                 self.note(here, "must be a mapping")
                 continue
@@ -387,52 +283,53 @@ class _Reader:
                 counterparties[name] = Counterparty(shown, periods)
         return counterparties
 
-    def iban(self, where: str, data: Mapping[str, Any]) -> str | None:
-        value = self.text(where, data, "iban")
+    def iban(self, key: str, data: Mapping[str, Any]) -> str | None:
+        value = self.text(key, data, "iban")
         if value is None or value == PLACEHOLDER:
             return value
         iban = value.replace(" ", "")
         if not is_iban(iban):
-            self.note(f"{where}.iban", f"{value!r} is not a valid IBAN")
+            self.note(child_key(key, "iban"), f"{value!r} is not a valid IBAN")
             return None
         return iban
 
+    def account_fields(
+        self, key: str, item: Mapping[str, Any], kind: str | None
+    ) -> None:
+        if kind == "bank":
+            self.fields(key, item, ("kind", "name", "currency", "iban"))
+        elif kind == "crypto":
+            self.fields(
+                key, item, ("kind", "name", "currency", "wallet"), ("broker",)
+            )
+        elif kind in ACCOUNT_KINDS:
+            self.fields(key, item, ("kind", "name", "currency"))
+        else:
+            # The kind is wrong, which is the finding; which of the
+            # kind-specific fields belong here cannot be said.
+            self.fields(
+                key,
+                item,
+                ("kind", "name", "currency"),
+                ("iban", "wallet", "broker"),
+            )
+
     def accounts(self) -> dict[str, Account]:
-        where = f"{MASTER_DIR}/{ACCOUNTS_FILE}"
-        data = self.mapping(ACCOUNTS_FILE)
+        data = self.master_file(ACCOUNTS_FILE)
         if data is None:
             return {}
-        self.fields(where, data, ("version", "accounts"))
-        items = self.by_id(where, data, "accounts")
+        self.fields("", data, ("version", "accounts"))
+        items = self.by_id("", data, "accounts")
         if items is None:
             return {}
         accounts: dict[str, Account] = {}
         for name, item in items.items():
-            here = f"{where}: accounts.{name}"
+            here = f"accounts.{name}"
             if not isinstance(item, dict):
                 self.note(here, "must be a mapping")
                 continue
             kind = self.choice(here, item, "kind", ACCOUNT_KINDS)
-            if kind == "bank":
-                self.fields(here, item, ("kind", "name", "currency", "iban"))
-            elif kind == "crypto":
-                self.fields(
-                    here,
-                    item,
-                    ("kind", "name", "currency", "wallet"),
-                    ("broker",),
-                )
-            elif kind in ACCOUNT_KINDS:
-                self.fields(here, item, ("kind", "name", "currency"))
-            else:
-                # The kind is wrong, which is the finding; which of the
-                # kind-specific fields belong here cannot be said.
-                self.fields(
-                    here,
-                    item,
-                    ("kind", "name", "currency"),
-                    ("iban", "wallet", "broker"),
-                )
+            self.account_fields(here, item, kind)
             shown = self.text(here, item, "name")
             currency = self.text(here, item, "currency")
             if currency is not None and _CURRENCY.fullmatch(currency) is None:
@@ -481,8 +378,8 @@ class _Reader:
 
 
 def _read_master(root: Path) -> tuple[MasterData | None, list[Finding]]:
-    reader = _Reader(tax_dir(root))
-    return reader.master_data(), reader.findings
+    checks = _MasterChecks(tax_dir(root))
+    return checks.master_data(), checks.findings
 
 
 async def check_master(root: Path) -> list[Finding]:

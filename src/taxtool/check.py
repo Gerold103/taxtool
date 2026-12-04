@@ -1,7 +1,24 @@
-"""What `tax check` reports: one finding per thing wrong, naming where it
-is and what was expected, so that the owner fixes them all at once."""
+"""What `tax check` reports, and the reader its checks share.
 
-from dataclasses import dataclass
+A Finding is one thing wrong: where it is and what was expected, so that
+the owner fixes them all at once. `YamlChecks` reads the YAML files the
+owner edits under `.tax/`, one file at a time, and notes a finding for
+everything that is not as the file's document says, going on wherever it
+can. The checks of one kind of file, the master data or the law, subclass
+it with their rules.
+"""
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from taxtool.errors import TaxError
+from taxtool.yamlfile import read_yaml_file
+
+PLACEHOLDER = "<replace>"
+_ID = re.compile(r"[a-z][a-z0-9-]{0,62}")
 
 
 @dataclass(frozen=True)
@@ -14,3 +31,117 @@ class Finding:
 
     def __str__(self) -> str:
         return f"{self.where}: {self.what}"
+
+
+def is_id(value: object) -> bool:
+    """1 to 63 characters from a-z, 0-9 and hyphen, starting with a letter
+    and not ending with a hyphen."""
+    return (
+        isinstance(value, str)
+        and _ID.fullmatch(value) is not None
+        and not value.endswith("-")
+    )
+
+
+def child_key(key: str, name: str) -> str:
+    """`name` below `key`, where the empty key is the file's top level."""
+    return f"{key}.{name}" if key else name
+
+
+@dataclass
+class YamlChecks:
+    """Findings about the files under `tax`; `file` is the one being read,
+    relative to `tax`, and every key a method takes is a path inside it,
+    empty for the top level."""
+
+    tax: Path
+    findings: list[Finding] = field(default_factory=list)
+    file: str = ""
+
+    def note(self, key: str, what: str) -> None:
+        where = f"{self.file}: {key}" if key else self.file
+        self.findings.append(Finding(where, what))
+
+    def mapping(self, file: str, version: int) -> dict[str, Any] | None:
+        """Start reading `file`: its top-level mapping of that version, or
+        None after a finding."""
+        self.file = file
+        try:
+            data = read_yaml_file(self.tax / file)
+        except TaxError as error:
+            self.note("", str(error))
+            return None
+        if not isinstance(data, dict):
+            self.note("", "must be a mapping")
+            return None
+        if data.get("version") != version:
+            self.note("", f"version must be {version}")
+            return None
+        return {str(key): value for key, value in data.items()}
+
+    def fields(
+        self,
+        key: str,
+        data: Mapping[str, Any],
+        required: Sequence[str],
+        optional: Sequence[str] = (),
+    ) -> bool:
+        """Every required field present and no unknown one; the values are
+        checked by the caller."""
+        complete = True
+        for name in required:
+            if name not in data:
+                self.note(key, f"{name} is missing")
+                complete = False
+        for name in data:
+            if name not in required and name not in optional:
+                self.note(key, f"unknown field {name!r}")
+        return complete
+
+    def text(self, key: str, data: Mapping[str, Any], name: str) -> str | None:
+        """A text value; None when absent, which `fields` has noted, or
+        wrong. A placeholder is a finding and is returned."""
+        if name not in data:
+            return None
+        value = data[name]
+        if not isinstance(value, str) or not value.strip():
+            self.note(child_key(key, name), "must be text")
+            return None
+        if value == PLACEHOLDER:
+            self.note(child_key(key, name), "placeholder left from init")
+        return value
+
+    def choice(
+        self,
+        key: str,
+        data: Mapping[str, Any],
+        name: str,
+        allowed: Sequence[str],
+    ) -> str | None:
+        value = self.text(key, data, name)
+        if value is not None and value != PLACEHOLDER and value not in allowed:
+            self.note(
+                child_key(key, name), f"must be one of {', '.join(allowed)}"
+            )
+        return value
+
+    def by_id(
+        self, key: str, data: Mapping[str, Any], name: str
+    ) -> dict[str, Any] | None:
+        """The mapping under `name` with every key a valid id; None when
+        there is no such mapping."""
+        if name not in data:
+            return None
+        items = data[name]
+        if not isinstance(items, dict):
+            self.note(child_key(key, name), "must be a mapping by id")
+            return None
+        for item_id in items:
+            if not is_id(item_id):
+                self.note(
+                    child_key(key, name),
+                    f"{item_id!r} is not an id: 1 to 63 of a-z, 0-9 and "
+                    "hyphen, starting with a letter, not ending with a "
+                    "hyphen",
+                )
+        return {str(k): item for k, item in items.items() if is_id(k)}

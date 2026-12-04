@@ -1,15 +1,13 @@
-from collections.abc import Callable
 from datetime import date
 from pathlib import Path
-from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
-import yaml
 
 from support.master import ADDRESSES, FILES, write_master
+from support.yamledit import Edit, drop_key, edit_yaml_file, set_key
 from taxtool.business import init_business_dir
-from taxtool.check import Finding
+from taxtool.check import Finding, is_id
 from taxtool.errors import TaxError
 from taxtool.master import (
     Account,
@@ -19,11 +17,8 @@ from taxtool.master import (
     Counterparty,
     check_master,
     is_iban,
-    is_id,
     load_master,
 )
-
-type Edit = Callable[[dict[str, Any]], None]
 
 
 @pytest.fixture
@@ -38,11 +33,7 @@ async def business(tmp_path: Path) -> Path:
 
 
 def edited(root: Path, file_name: str, edit: Edit) -> None:
-    data = yaml.safe_load(
-        (root / ".tax" / "master" / file_name).read_text(encoding="utf-8")
-    )
-    edit(data)
-    write_master(root, file_name, data)
+    edit_yaml_file(root / ".tax" / "master" / file_name, edit)
 
 
 async def test_the_examples_pass_and_load(business: Path) -> None:
@@ -89,39 +80,17 @@ async def test_the_skeleton_reports_exactly_its_placeholders(
             "master/addresses.yaml: addresses.office.postal_code", placeholder
         ),
         Finding("master/addresses.yaml: addresses.office.city", placeholder),
-        Finding("master/business.yaml.name", placeholder),
-        Finding("master/business.yaml.owner", placeholder),
-        Finding("master/business.yaml.kind", placeholder),
-        Finding("master/business.yaml.tax_number", placeholder),
+        Finding("master/business.yaml: name", placeholder),
+        Finding("master/business.yaml: owner", placeholder),
+        Finding("master/business.yaml: kind", placeholder),
+        Finding("master/business.yaml: tax_number", placeholder),
         Finding("master/business.yaml: addresses[0].from", placeholder),
         Finding("master/accounts.yaml: accounts.giro.name", placeholder),
         Finding("master/accounts.yaml: accounts.giro.iban", placeholder),
     ]
     with pytest.raises(TaxError, match="do not pass") as failure:
         await load_master(root)
-    assert "master/business.yaml.name: placeholder" in str(failure.value)
-
-
-def set_key(path: str, value: Any) -> Edit:
-    def edit(data: dict[str, Any]) -> None:
-        target = data
-        *parents, last = path.split(".")
-        for key in parents:
-            target = target[key]
-        target[last] = value
-
-    return edit
-
-
-def drop_key(path: str) -> Edit:
-    def edit(data: dict[str, Any]) -> None:
-        target = data
-        *parents, last = path.split(".")
-        for key in parents:
-            target = target[key]
-        del target[last]
-
-    return edit
+    assert "master/business.yaml: name: placeholder" in str(failure.value)
 
 
 @pytest.mark.parametrize(
@@ -148,25 +117,25 @@ def drop_key(path: str) -> Edit:
         (
             "business.yaml",
             set_key("name", ""),
-            "master/business.yaml.name",
+            "master/business.yaml: name",
             "must be text",
         ),
         (
             "business.yaml",
             set_key("kind", "verein"),
-            "master/business.yaml.kind",
+            "master/business.yaml: kind",
             "must be one of freiberuf, gewerbe",
         ),
         (
             "business.yaml",
             set_key("profit_method", "bilanz"),
-            "master/business.yaml.profit_method",
+            "master/business.yaml: profit_method",
             "must be one of euer",
         ),
         (
             "business.yaml",
             set_key("timezone", "Europe/Atlantis"),
-            "master/business.yaml.timezone",
+            "master/business.yaml: timezone",
             "'Europe/Atlantis' is not an IANA zone name such as Europe/Berlin",
         ),
         (
@@ -233,14 +202,14 @@ def drop_key(path: str) -> Edit:
         (
             "addresses.yaml",
             set_key("addresses.Berlin", ADDRESSES["addresses"]["london"]),
-            "master/addresses.yaml.addresses",
+            "master/addresses.yaml: addresses",
             "'Berlin' is not an id: 1 to 63 of a-z, 0-9 and hyphen, starting "
             "with a letter, not ending with a hyphen",
         ),
         (
             "addresses.yaml",
             set_key("addresses", []),
-            "master/addresses.yaml.addresses",
+            "master/addresses.yaml: addresses",
             "must be a mapping by id",
         ),
         (
@@ -355,7 +324,7 @@ async def test_findings_come_in_file_order(business: Path) -> None:
     edited(business, "business.yaml", set_key("kind", "verein"))
     assert [f.where for f in await check_master(business)] == [
         "master/addresses.yaml: addresses.london",
-        "master/business.yaml.kind",
+        "master/business.yaml: kind",
         "master/accounts.yaml: accounts.giro.currency",
     ]
 
