@@ -63,7 +63,7 @@ and nobody re-derives them. `doc/risks.md` holds what they prove.
   "existed no later than this block" bound. Both are wanted on a seal.
 
 ## Phase 1: records and seals
-- `check` with its law, logs, stage, vault and seal
+- `check` with its logs, stage, vault and seal
   checks, `status`, `seal`, `reset`, `authority`, and `log`, the walk
   over the seals with the proof states, the events and the changed paths
   of each. The log a seal covers is found as the one new file under

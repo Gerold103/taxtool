@@ -46,7 +46,10 @@ payment out; a name is a key of one of them. Each category has:
                          an asset
     comment    no        anything the owner wants to note
 
-`requires: asset` is set on `asset-purchase` and `asset-sale`.
+`requires: asset` is set on `asset-purchase` and `asset-sale`. Those two
+keys stay whatever else the owner edits, since the tool computes the
+register of assets from the payments that carry them; `tax check law`
+reports them missing or without `requires: asset`.
 
 ## asset-types.yaml
 

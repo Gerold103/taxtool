@@ -12,7 +12,9 @@ from taxtool.business import (
     init_business_dir,
     init_env,
 )
+from taxtool.check import Finding
 from taxtool.errors import TaxError
+from taxtool.law import check_law
 from taxtool.master import check_master
 from vault.errors import VaultError
 
@@ -20,7 +22,7 @@ from vault.errors import VaultError
 # handles a few documents per session; two workers keep it light while one
 # large file never blocks a second small one.
 THREAD_POOL_SIZE = 2
-CHECKS = ("master",)
+CHECKS = ("master", "law")
 
 
 def limit_thread_pool() -> None:
@@ -60,12 +62,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+async def _findings(root: Path, name: str) -> list[Finding]:
+    match name:
+        case "master":
+            return await check_master(root)
+        case "law":
+            return await check_law(root)
+    raise ValueError(f"no check named {name!r}")
+
+
 async def _check(what: str | None) -> int:
     root = find_business_dir(Path.cwd())
     chosen = CHECKS if what is None else (what,)
     failed = 0
     for name in chosen:
-        findings = await check_master(root)
+        findings = await _findings(root, name)
         for finding in findings:
             print(finding)
         if findings:

@@ -86,7 +86,24 @@ async def test_check_without_findings_says_so(
     monkeypatch.chdir(root)
     capsys.readouterr()
     assert await main(["check"]) == 0
-    assert capsys.readouterr().out == "master: no findings\n"
+    assert capsys.readouterr().out == "master: no findings\nlaw: no findings\n"
+
+
+async def test_check_runs_every_check_and_reports_each(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "biz"
+    assert await main(["init", str(root)]) == 0
+    monkeypatch.chdir(root)
+    capsys.readouterr()
+    assert await main(["check", "law"]) == 0
+    assert capsys.readouterr().out == "law: no findings\n"
+    assert await main(["check"]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("master/addresses.yaml: ")
+    assert lines[-1] == "law: no findings"
 
 
 async def test_check_outside_a_business_directory_fails(

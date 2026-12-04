@@ -176,9 +176,12 @@ left from `init`, no duplicate id, every period naming an address of
 `addresses.yaml` with a `from` and no `to` before it, and the business
 with an address in use. Each finding names the file and the key.
 
-`law` validates the law files against `doc/tax/law.md`: every category
-with a label, every asset type with a useful life of whole years, no
-duplicate key.
+`law` validates the law files against `doc/tax/law.md`: the `in` and
+`out` maps of categories, every category with a label and `requires`
+absent or `asset`, every asset type with a useful life of whole years, no
+unknown field, no duplicate key, and `asset-purchase` under `out` and
+`asset-sale` under `in` present with `requires: asset`, since the tool
+computes the register of assets from them.
 
 `logs` reads every sealed log and nothing else: not the stage, not the
 changes since the last seal, which `tax status` reports and which no log
