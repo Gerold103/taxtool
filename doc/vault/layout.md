@@ -13,7 +13,7 @@ to the application.
       authorities/<name>/authority.yaml   type, settings, enabled flag
       authorities/<name>/<material>   key, certificate chain
       var/objects/                    a blob before it is renamed in
-      var/authorities/<name>/         an authority before it is moved in
+      var/authorities/<name>/         an authority being built or rebuilt
       cache                           stat cache of the last scan
 
 The vault works with three kinds of things. A blob is a piece of content
@@ -185,8 +185,9 @@ authority in it, and completing a pending proof takes the explorer from
 it, while the calendar comes from the pending attestation inside the
 proof file. Verification never reads the directory: for a proof of seal
 N it takes the authority's `authority.yaml` and material from the tree of
-seal N, through the store, so a proof is verified with the type, key and
-certificate chain that were in force when it was made. A rotated key or
+seal N, through the store, rebuilds the directory under `var/` and loads
+it from there, so a proof is verified with the type, key and certificate
+chain that were in force when it was made. A rotated key or
 a renewed chain leaves every older proof verifiable against its own
 material. An authority is retired for new seals by setting `enabled:
 false`, or by deleting its directory, which the next seal records as an
@@ -202,10 +203,11 @@ No seal covers it.
 ## Scratch space
 
 `var/` holds what is being built: `var/objects/` a blob until it is
-renamed into the store, `var/authorities/<name>/` an authority directory
-until it is moved into place. Each user of `var/` empties its own
-directory before it starts, so whatever a crash left there is gone at
-the next use and the owner never cleans internal leftovers. Nothing
+renamed into the store, `var/authorities/<name>/` a new authority
+directory until it is moved into place, or one rebuilt from a seal's
+tree for the time its proof is verified. Each user of `var/` empties its
+own directory before it starts, so whatever a crash left there is gone
+at the next use and the owner never cleans internal leftovers. Nothing
 reads `var/` and no seal covers it.
 
 ## Changes since a seal

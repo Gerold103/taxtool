@@ -9,11 +9,14 @@ import yaml
 
 from support.local_calendar import LocalCalendar
 from support.local_explorer import LocalExplorer
-from support.seals import HEIGHT, LATER, MINED, NOW
-from vault.authorities import Complete, Pending, local_hmac
+from support.local_tsa import CHAIN, LocalTsa
+from support.seals import HEIGHT, HOME, LATER, MINED, NOW
+from vault.authorities import Complete, Pending, local_hmac, rfc3161
 from vault.authorities.config import (
+    AUTHORITY_FILE,
     AuthorityConfig,
     FileFromBytes,
+    FileFromPath,
     authority_dir,
     create_authority,
 )
@@ -23,6 +26,7 @@ from vault.authorities.local_hmac import (
     generate_hmac_key,
 )
 from vault.authorities.opentimestamps import OpenTimestampsAuthority
+from vault.authorities.rfc3161 import CHAIN_FILE
 from vault.errors import VaultError
 from vault.events import (
     AuthorityAdded,
@@ -54,6 +58,7 @@ from vault.verify import Finding, check_status, verify_history
 
 PREVIOUS = digest_bytes(b"previous").sha256
 INVOICE = "docs/2026/inv.pdf"
+KEY_PATH = f"{HOME}/authorities/local/{KEY_FILE}"
 
 
 def rewrite_record(seal: Seal, **changes: Any) -> None:
@@ -79,7 +84,7 @@ def append_to_log(root: Path) -> None:
 async def test_status_before_any_seal_lists_every_file_as_new(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
-    status = await check_status(root, home, [local_authority])
+    status = await check_status(root, home)
     assert status.newest is None
     assert status.events == [
         FileAdded("config.yaml"),
@@ -96,7 +101,7 @@ async def test_status_ignores_the_scratch_space(
     leftover = home / VAR_DIR / "authorities" / "new" / "key"
     leftover.parent.mkdir(parents=True)
     leftover.write_bytes(b"half")
-    status = await check_status(root, home, [local_authority])
+    status = await check_status(root, home)
     assert status.events == []
 
 
@@ -104,7 +109,7 @@ async def test_status_right_after_a_seal_reports_no_changes(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
     await create_seal(root, home, [local_authority], NOW)
-    status = await check_status(root, home, [local_authority])
+    status = await check_status(root, home)
     assert status.newest is not None
     assert status.newest.seal.id == 1
     assert status.newest.proofs == {"local": Complete(NOW)}
@@ -118,7 +123,7 @@ async def test_status_reports_changes_since_the_newest_seal(
     append_to_log(root)
     (root / "docs" / "2026" / "inv-2.pdf").write_bytes(b"%PDF-1.7\n")
     (root / "config.yaml").unlink()
-    status = await check_status(root, home, [local_authority])
+    status = await check_status(root, home)
     assert status.events == [
         FileAdded("docs/2026/inv-2.pdf"),
         FileChanged("log/l.yaml"),
@@ -131,7 +136,7 @@ async def test_status_reports_a_renamed_file_as_moved(
 ) -> None:
     await create_seal(root, home, [local_authority], NOW)
     (root / INVOICE).rename(root / "docs" / "2026" / "invoice.pdf")
-    status = await check_status(root, home, [local_authority])
+    status = await check_status(root, home)
     assert status.events == [FileMoved(INVOICE, "docs/2026/invoice.pdf")]
 
 
@@ -145,13 +150,13 @@ async def test_status_reports_authorities_by_directory(
         AuthorityConfig(local_hmac.TYPE),
         [FileFromBytes(KEY_FILE, generate_hmac_key())],
     )
-    status = await check_status(root, home, [local_authority])
+    status = await check_status(root, home)
     assert status.events == [AuthorityAdded("second")]
 
     await create_seal(root, home, [local_authority], LATER)
     local_authority.key_file.write_bytes(generate_hmac_key())
     shutil.rmtree(authority_dir(home, "second"))
-    status = await check_status(root, home, [local_authority])
+    status = await check_status(root, home)
     assert status.events == [
         AuthorityChanged("local"),
         AuthorityRemoved("second"),
@@ -168,12 +173,12 @@ async def test_status_reports_an_older_seals_proof_completed(
 ) -> None:
     await create_seal(root, home, [local_authority, ots_authority], NOW)
     await create_seal(root, home, [local_authority], LATER)
-    status = await check_status(root, home, [local_authority, ots_authority])
+    status = await check_status(root, home)
     assert status.events == []
 
     explorer.headers[HEIGHT] = calendar.mine(HEIGHT, MINED)
     await complete_proofs(home, [local_authority, ots_authority], 1)
-    status = await check_status(root, home, [local_authority, ots_authority])
+    status = await check_status(root, home)
     assert status.events == [ProofCompleted(1, "ots")]
     assert status.newest is not None
     assert status.newest.proofs == {"local": Complete(LATER)}
@@ -188,7 +193,7 @@ async def test_status_reports_an_older_seals_proof_abandoned(
     await create_seal(root, home, [local_authority, ots_authority], NOW)
     await create_seal(root, home, [local_authority], LATER)
     await abandon_proof(home, 1, "ots", LATER, "calendar gone")
-    status = await check_status(root, home, [local_authority])
+    status = await check_status(root, home)
     assert status.events == [ProofAbandoned(1, "ots")]
 
 
@@ -199,7 +204,7 @@ async def test_status_reports_the_newest_seals_pending_proof(
     ots_authority: OpenTimestampsAuthority,
 ) -> None:
     await create_seal(root, home, [local_authority, ots_authority], NOW)
-    status = await check_status(root, home, [local_authority, ots_authority])
+    status = await check_status(root, home)
     assert status.newest is not None
     assert status.newest.proofs["local"] == Complete(NOW)
     assert isinstance(status.newest.proofs["ots"], Pending)
@@ -210,7 +215,7 @@ async def test_status_catches_a_rewritten_newest_record(
 ) -> None:
     created = await create_seal(root, home, [local_authority], NOW)
     rewrite_record(created.seal, time=LATER.isoformat())
-    status = await check_status(root, home, [local_authority])
+    status = await check_status(root, home)
     assert status.newest is not None
     failed = status.newest.proofs["local"]
     assert isinstance(failed, Failed)
@@ -224,7 +229,7 @@ async def test_status_catches_a_rewritten_older_record(
     first = await create_seal(root, home, [local_authority], NOW)
     await create_seal(root, home, [local_authority], LATER)
     rewrite_record(first.seal, time=LATER.isoformat())
-    status = await check_status(root, home, [local_authority])
+    status = await check_status(root, home)
     assert status.events == [SealTampered(1)]
 
 
@@ -234,7 +239,7 @@ async def test_status_fails_loudly_on_an_unreadable_newest_tree(
     created = await create_seal(root, home, [local_authority], NOW)
     object_store(home).path(created.seal.record.tree.sha256).unlink()
     with pytest.raises(VaultError, match="no object"):
-        await check_status(root, home, [local_authority])
+        await check_status(root, home)
 
 
 async def test_history_of_a_clean_chain_has_no_findings(
@@ -243,7 +248,7 @@ async def test_history_of_a_clean_chain_has_no_findings(
     await create_seal(root, home, [local_authority], NOW)
     append_to_log(root)
     await create_seal(root, home, [local_authority], LATER)
-    verification = await verify_history(root, home, [local_authority])
+    verification = await verify_history(root, home)
     assert verification.findings == []
     assert [s.seal.id for s in verification.seals] == [1, 2]
     assert [s.proofs for s in verification.seals] == [
@@ -256,7 +261,7 @@ async def test_history_of_a_clean_chain_has_no_findings(
 async def test_history_without_seals_is_empty(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
-    verification = await verify_history(root, home, [local_authority])
+    verification = await verify_history(root, home)
     assert verification.seals == []
     assert verification.findings == []
     assert len(verification.events) == 4
@@ -268,7 +273,7 @@ async def test_history_reports_a_broken_chain_link(
     first = await create_seal(root, home, [local_authority], NOW)
     second = await create_seal(root, home, [local_authority], LATER)
     rewrite_record(first.seal, time=LATER.isoformat())
-    verification = await verify_history(root, home, [local_authority])
+    verification = await verify_history(root, home)
     [finding] = verification.findings
     assert finding.seal_id == 2
     assert f"names previous root '{first.seal.root}'" in finding.what
@@ -284,7 +289,7 @@ async def test_history_reports_a_first_seal_with_a_previous(
 ) -> None:
     created = await create_seal(root, home, [local_authority], NOW)
     rewrite_record(created.seal, previous=PREVIOUS)
-    verification = await verify_history(root, home, [local_authority])
+    verification = await verify_history(root, home)
     assert verification.findings == [
         Finding(1, "the first seal names a previous seal")
     ]
@@ -296,7 +301,7 @@ async def test_history_reports_a_missing_seal(
     first = await create_seal(root, home, [local_authority], NOW)
     await create_seal(root, home, [local_authority], LATER)
     shutil.rmtree(first.seal.dir)
-    verification = await verify_history(root, home, [local_authority])
+    verification = await verify_history(root, home)
     assert verification.findings == [
         Finding(1, "the seal directory is missing"),
         Finding(2, "cannot check the chain: seal 1 is missing or unreadable"),
@@ -318,7 +323,7 @@ async def test_history_reports_an_unreadable_record(
     path = second.seal.dir / "seal.yaml"
     os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
     path.write_bytes(b"\xff\xfe")
-    verification = await verify_history(root, home, [local_authority])
+    verification = await verify_history(root, home)
     [finding] = verification.findings
     assert finding.seal_id == 2
     assert "not UTF-8" in finding.what
@@ -332,12 +337,110 @@ async def test_history_reports_an_unreadable_tree(
     first = await create_seal(root, home, [local_authority], NOW)
     await create_seal(root, home, [local_authority], LATER)
     object_store(home).path(first.seal.record.tree.sha256).unlink()
-    verification = await verify_history(root, home, [local_authority])
+    verification = await verify_history(root, home)
     [finding] = verification.findings
     assert finding.seal_id == 1
     assert finding.what.startswith("tree: no object")
     assert [s.seal.id for s in verification.seals] == [1, 2]
     assert verification.events == []
+    failed = verification.seals[0].proofs["local"]
+    assert isinstance(failed, Failed)
+    assert failed.why.startswith("the seal's tree cannot be read: no object")
+    assert verification.seals[1].proofs == {"local": Complete(LATER)}
+
+
+async def test_an_unreadable_tree_keeps_an_abandoned_proof_abandoned(
+    root: Path,
+    home: Path,
+    local_authority: LocalHmacAuthority,
+    ots_authority: OpenTimestampsAuthority,
+) -> None:
+    first = await create_seal(root, home, [local_authority, ots_authority], NOW)
+    await create_seal(root, home, [local_authority], LATER)
+    abandoned = await abandon_proof(home, 1, "ots", LATER, "calendar gone")
+    object_store(home).path(first.seal.record.tree.sha256).unlink()
+    verification = await verify_history(root, home)
+    proofs = verification.seals[0].proofs
+    assert proofs["ots"] == abandoned
+    assert isinstance(proofs["local"], Failed)
+
+
+async def test_an_old_proof_verifies_with_the_key_that_made_it(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    await create_seal(root, home, [local_authority], NOW)
+    local_authority.key_file.write_bytes(generate_hmac_key())
+    await create_seal(root, home, [local_authority], LATER)
+    verification = await verify_history(root, home)
+    assert verification.findings == []
+    assert [s.proofs for s in verification.seals] == [
+        {"local": Complete(NOW)},
+        {"local": Complete(LATER)},
+    ]
+    status = await check_status(root, home)
+    assert status.newest is not None
+    assert status.newest.proofs == {"local": Complete(LATER)}
+    rebuilt = home / VAR_DIR / "authorities"
+    assert [p.name for p in rebuilt.iterdir()] == ["local"]
+
+
+async def test_a_proof_fails_when_its_key_is_lost(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    first = await create_seal(root, home, [local_authority], NOW)
+    old_key = await sealed_hash(home, first.seal, KEY_PATH)
+    local_authority.key_file.write_bytes(generate_hmac_key())
+    await create_seal(root, home, [local_authority], LATER)
+    store = object_store(home)
+    store.path(old_key).unlink()
+    verification = await verify_history(root, home)
+    [finding] = verification.findings
+    assert finding.seal_id == 1
+    assert finding.what.startswith(f"{KEY_PATH}: no object {old_key}")
+    failed = verification.seals[0].proofs["local"]
+    assert failed == Failed(
+        f"authority local: seal 1: {KEY_PATH}: no object {old_key} in "
+        f"{store.root}; {root / KEY_PATH} does not have these bytes either, "
+        "so they are lost"
+    )
+    assert verification.seals[1].proofs == {"local": Complete(LATER)}
+
+
+async def test_a_proof_fails_when_the_seal_does_not_list_its_authority(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    await create_seal(
+        root, home, [local_authority], NOW, exclude=[str(HOME / "authorities")]
+    )
+    status = await check_status(root, home)
+    assert status.newest is not None
+    assert status.newest.proofs == {
+        "local": Failed(
+            "authority local: seal 1 does not list "
+            f"{HOME}/authorities/local/{AUTHORITY_FILE}"
+        )
+    }
+
+
+@pytest.mark.skipif(
+    shutil.which("openssl") is None, reason="openssl binary not installed"
+)
+async def test_a_timestamp_proof_verifies_with_the_sealed_chain(
+    root: Path, home: Path, tsa: LocalTsa
+) -> None:
+    created = await create_authority(
+        home,
+        "tsa",
+        AuthorityConfig(rfc3161.TYPE, settings={"url": tsa.url}),
+        [FileFromPath(CHAIN_FILE, CHAIN)],
+    )
+    status = await create_seal(root, home, [created.authority], NOW)
+    assert isinstance(status.proofs["tsa"], Complete)
+    (authority_dir(home, "tsa") / CHAIN_FILE).write_text("renewed later\n")
+    verification = await verify_history(root, home)
+    assert verification.findings == []
+    [sealed] = verification.seals
+    assert sealed.proofs == status.proofs
 
 
 async def test_history_reports_a_missing_blob_whose_file_is_intact(
@@ -346,7 +449,7 @@ async def test_history_reports_a_missing_blob_whose_file_is_intact(
     created = await create_seal(root, home, [local_authority], NOW)
     sha256 = await sealed_hash(home, created.seal, INVOICE)
     object_store(home).path(sha256).unlink()
-    verification = await verify_history(root, home, [local_authority])
+    verification = await verify_history(root, home)
     [finding] = verification.findings
     assert finding.seal_id == 1
     assert finding.what.startswith(f"{INVOICE}: no object {sha256}")
@@ -360,7 +463,7 @@ async def test_history_reports_a_missing_blob_whose_bytes_are_lost(
     sha256 = await sealed_hash(home, created.seal, INVOICE)
     object_store(home).path(sha256).unlink()
     (root / INVOICE).write_bytes(b"%PDF-1.7\nrewritten\n")
-    verification = await verify_history(root, home, [local_authority])
+    verification = await verify_history(root, home)
     [finding] = verification.findings
     assert finding.what.startswith(f"{INVOICE}: no object {sha256}")
     assert finding.what.endswith("so they are lost at this seal")
@@ -374,7 +477,7 @@ async def test_history_reports_a_corrupt_blob(
     blob = object_store(home).path(sha256)
     os.chmod(blob, stat.S_IRUSR | stat.S_IWUSR)
     blob.write_bytes(b"%PDF-1.7\nrewritten\n")
-    verification = await verify_history(root, home, [local_authority])
+    verification = await verify_history(root, home)
     [finding] = verification.findings
     assert finding.seal_id == 1
     assert finding.what == (
@@ -391,7 +494,7 @@ async def test_history_reports_a_shared_blob_at_every_seal_listing_it(
     await create_seal(root, home, [local_authority], LATER)
     sha256 = await sealed_hash(home, created.seal, "config.yaml")
     object_store(home).path(sha256).unlink()
-    verification = await verify_history(root, home, [local_authority])
+    verification = await verify_history(root, home)
     assert [f.seal_id for f in verification.findings] == [1, 2]
     assert all(
         f.what.startswith("config.yaml: ") for f in verification.findings
@@ -404,6 +507,6 @@ async def test_history_compares_against_the_newest_readable_tree(
     await create_seal(root, home, [local_authority], NOW)
     second = await create_seal(root, home, [local_authority], LATER)
     object_store(home).path(second.seal.record.tree.sha256).unlink()
-    verification = await verify_history(root, home, [local_authority])
+    verification = await verify_history(root, home)
     assert [f.seal_id for f in verification.findings] == [2]
     assert SealAdded(2) in verification.events

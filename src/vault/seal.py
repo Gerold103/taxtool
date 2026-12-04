@@ -140,6 +140,21 @@ class Seal:
     def id(self) -> int:
         return self.record.id
 
+    async def with_tree(self, store: ObjectStore) -> "SealWithTree":
+        """This seal with its tree read through the store, checked object
+        by object; raises when a tree object is missing or corrupt."""
+        return SealWithTree(self, await tree.read_tree(store, self.record.tree))
+
+
+@dataclass(frozen=True)
+class SealWithTree:
+    """A seal with its tree read: the manifest is every path the seal
+    lists with its digest. Whatever needs a seal's tree takes this, so
+    that the tree is read once by whoever has the seal in hand."""
+
+    seal: Seal
+    manifest: Manifest
+
 
 @dataclass(frozen=True)
 class Abandoned:
@@ -335,7 +350,7 @@ async def create_seal(
     return SealStatus(seal, proofs)
 
 
-def _read_abandoned_marker(directory: Path) -> Abandoned | None:
+def read_abandoned_marker(directory: Path) -> Abandoned | None:
     path = directory / ABANDONED_FILE
     if not path.is_file():
         return None
@@ -373,13 +388,13 @@ async def abandon_proof(
     return marker
 
 
-async def _query_proof_statuses(
-    seal: Seal, named_authorities: Mapping[str, Authority], offline: bool
+async def _complete_proofs_of_seal(
+    seal: Seal, named_authorities: Mapping[str, Authority]
 ) -> SealStatus:
     proofs: dict[str, ProofStatus] = {}
     for name in seal.record.authorities:
         directory = proof_dir(seal, name)
-        marker = await asyncio.to_thread(_read_abandoned_marker, directory)
+        marker = await asyncio.to_thread(read_abandoned_marker, directory)
         if marker is not None:
             proofs[name] = marker
             continue
@@ -388,10 +403,7 @@ async def _query_proof_statuses(
             proofs[name] = Failed(f"authority {name!r} is not configured")
             continue
         try:
-            if offline:
-                proofs[name] = await authority.verify(seal.root, directory)
-            else:
-                proofs[name] = await authority.complete(seal.root, directory)
+            proofs[name] = await authority.complete(seal.root, directory)
         except VaultError as error:
             proofs[name] = Failed(str(error))
     return SealStatus(seal, proofs)
@@ -401,19 +413,13 @@ async def complete_proofs(
     home: Path, authorities: Sequence[Authority], seal_id: int | None = None
 ) -> list[SealStatus]:
     """Ask every authority of one seal, or of every seal, to finish its
-    proof; abandoned proofs are reported as such and not asked."""
+    proof; abandoned proofs are reported as such and not asked. The
+    authorities are the configured ones, since finishing needs their
+    current servers; `verify_proofs` checks with the sealed material."""
     named = authorities_by_name(authorities)
     chosen = seal_ids(home) if seal_id is None else [seal_id]
     statuses = []
     for chosen_id in chosen:
         seal = await load_seal(home, chosen_id)
-        statuses.append(await _query_proof_statuses(seal, named, offline=False))
+        statuses.append(await _complete_proofs_of_seal(seal, named))
     return statuses
-
-
-async def verify_proofs(
-    seal: Seal, named_authorities: Mapping[str, Authority]
-) -> SealStatus:
-    """What each authority the seal asked says about its proof, checked
-    offline and without asking the authority to finish anything."""
-    return await _query_proof_statuses(seal, named_authorities, offline=True)

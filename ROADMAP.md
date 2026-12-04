@@ -63,8 +63,6 @@ and nobody re-derives them. `doc/risks.md` holds what they prove.
   "existed no later than this block" bound. Both are wanted on a seal.
 
 ## Phase 1: records and seals
-- The vault brought to `doc/vault/layout.md`, each item one commit:
-  proofs are verified against the material from the seal's own tree.
 - `init`, `check` with its master, law, logs, stage, vault and seal
   checks, `status`, `seal`, `reset`, `authority`, and `log`, the walk
   over the seals with the proof states, the events and the changed paths

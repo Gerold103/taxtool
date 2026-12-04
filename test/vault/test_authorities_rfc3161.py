@@ -1,5 +1,4 @@
 import shutil
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -22,14 +21,6 @@ pytestmark = pytest.mark.skipif(
 
 ROOT = digest_bytes(b"root manifest").sha256
 OTHER = digest_bytes(b"other").sha256
-
-
-@pytest.fixture
-async def tsa(tmp_path: Path) -> AsyncIterator[LocalTsa]:
-    server = LocalTsa(tmp_path / "tsa")
-    await server.start()
-    yield server
-    await server.stop()
 
 
 @pytest.fixture

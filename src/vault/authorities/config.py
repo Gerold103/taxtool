@@ -24,7 +24,12 @@ from vault.authorities.rfc3161 import Rfc3161Authority
 from vault.errors import VaultError
 from vault.events import AUTHORITIES_DIR
 from vault.removal import remove_tree
-from vault.seal import VAR_DIR
+from vault.seal import (
+    VAR_DIR,
+    SealWithTree,
+    home_relative_to_root,
+    object_store,
+)
 from vault.tree import check_path_component
 
 AUTHORITY_FILE = "authority.yaml"
@@ -197,6 +202,47 @@ def _create_authority(
     # Loaded again from its final place: the authority remembers the
     # paths of its files.
     return _load_authority(directory)
+
+
+def _write_rebuilt_file(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+
+
+async def load_sealed_authority(
+    root: Path, home: Path, sealed: SealWithTree, name: str
+) -> Authority:
+    """The authority as the seal lists it: the files under its directory
+    in the seal's tree, read through the store with the data root as the
+    fallback, rebuilt under the scratch space and loaded from there. A
+    proof is thereby checked with the key or chain in force when it was
+    made, whatever the directory holds today."""
+    inside = home_relative_to_root(root, home)
+    prefix = f"{inside / AUTHORITIES_DIR / check_path_component(name)}/"
+    listed = {
+        path: digest
+        for path, digest in sealed.manifest.files.items()
+        if path.startswith(prefix)
+    }
+    if prefix + AUTHORITY_FILE not in listed:
+        raise VaultError(
+            f"authority {name}: seal {sealed.seal.id} does not list "
+            f"{prefix}{AUTHORITY_FILE}"
+        )
+    store = object_store(home)
+    build = await asyncio.to_thread(_clear_scratch, home) / name
+    for path, digest in listed.items():
+        try:
+            data = await store.get(digest, root / path)
+        except VaultError as error:
+            raise VaultError(
+                f"authority {name}: seal {sealed.seal.id}: {path}: {error}"
+            ) from error
+        await asyncio.to_thread(
+            _write_rebuilt_file, build / path.removeprefix(prefix), data
+        )
+    loaded = await asyncio.to_thread(_load_authority, build)
+    return loaded.authority
 
 
 async def create_authority(

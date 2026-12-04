@@ -16,13 +16,19 @@ hashes is unbroken from the first seal, the tree objects are present and
 intact, every blob a tree lists is present and hashes to its name, and
 the proofs verify offline. Problems with the seals as a whole are
 findings; what each authority says is a status per proof.
+
+A proof is verified with the authority as the seal's own tree lists it,
+its config and material read through the store, so a rotated key or a
+renewed chain leaves every older proof checkable against the material
+that made it. Nothing here reads the authorities directory.
 """
 
-from collections.abc import Collection, Sequence
+import asyncio
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
-from vault.authorities import Authority
+from vault.authorities.config import load_sealed_authority
 from vault.errors import VaultError
 from vault.events import SEALS_DIR, Event, classify_changes
 from vault.hashing import Digest, digest_file
@@ -31,18 +37,20 @@ from vault.objects import ObjectStore
 from vault.scan import compare_manifests, scan_files
 from vault.seal import (
     CACHE_FILE,
+    Failed,
+    ProofStatus,
     Seal,
     SealStatus,
-    authorities_by_name,
+    SealWithTree,
     home_relative_to_root,
     latest_seal,
     load_seal,
     object_store,
+    proof_dir,
+    read_abandoned_marker,
     seal_ids,
     unsealed_paths,
-    verify_proofs,
 )
-from vault.tree import read_tree
 
 
 @dataclass(frozen=True)
@@ -75,38 +83,74 @@ class Verification:
 
 
 async def _changes_since(
-    root: Path, home: Path, newest: Seal | None, exclude: Collection[str]
+    root: Path,
+    home: Path,
+    newest: SealWithTree | None,
+    exclude: Collection[str],
 ) -> list[Event]:
     """Events for what differs between the newest seal's tree and the
-    working tree, with the store, the cache and the newest seal's own
-    directory left out. Before the first seal every file is new."""
+    working tree, with the store, the scratch space, the cache and the
+    newest seal's own directory left out. Before the first seal every
+    file is new."""
     inside = home_relative_to_root(root, home)
     left_out = [*exclude, *unsealed_paths(inside)]
     if newest is None:
         sealed = Manifest()
     else:
-        left_out.append(str(inside / SEALS_DIR / newest.dir.name))
-        sealed = await read_tree(object_store(home), newest.record.tree)
+        left_out.append(str(inside / SEALS_DIR / newest.seal.dir.name))
+        sealed = newest.manifest
     current = await scan_files(root, left_out, home / CACHE_FILE)
     return classify_changes(compare_manifests(sealed, current), sealed, inside)
 
 
+async def verify_proofs(
+    root: Path, home: Path, sealed: SealWithTree
+) -> SealStatus:
+    """What each authority the seal asked says about its proof, checked
+    offline with the authority as the seal's own tree lists it, so that
+    nothing in the authorities directory today bears on the result."""
+    seal = sealed.seal
+    proofs: dict[str, ProofStatus] = {}
+    for name in seal.record.authorities:
+        directory = proof_dir(seal, name)
+        marker = await asyncio.to_thread(read_abandoned_marker, directory)
+        if marker is not None:
+            proofs[name] = marker
+            continue
+        try:
+            authority = await load_sealed_authority(root, home, sealed, name)
+            proofs[name] = await authority.verify(seal.root, directory)
+        except VaultError as error:
+            proofs[name] = Failed(str(error))
+    return SealStatus(seal, proofs)
+
+
+async def _unverifiable_proofs(seal: Seal, why: str) -> SealStatus:
+    """The proofs of a seal whose tree cannot be read: the abandoned ones
+    as such, every other one failed for `why`, since the material to
+    check it with is out of reach."""
+    proofs: dict[str, ProofStatus] = {}
+    for name in seal.record.authorities:
+        marker = await asyncio.to_thread(
+            read_abandoned_marker, proof_dir(seal, name)
+        )
+        proofs[name] = Failed(why) if marker is None else marker
+    return SealStatus(seal, proofs)
+
+
 async def check_status(
-    root: Path,
-    home: Path,
-    authorities: Sequence[Authority],
-    exclude: Collection[str] = (),
+    root: Path, home: Path, exclude: Collection[str] = ()
 ) -> Status:
     """The newest seal's proofs, verified offline, and the changes since
     it. Raises if the newest seal cannot be read; `verify_history` says
     what is wrong with it."""
-    named = authorities_by_name(authorities)
     newest = await latest_seal(home)
-    newest_status = (
-        None if newest is None else await verify_proofs(newest, named)
-    )
+    if newest is None:
+        return Status(None, await _changes_since(root, home, None, exclude))
+    with_tree = await newest.with_tree(object_store(home))
     return Status(
-        newest_status, await _changes_since(root, home, newest, exclude)
+        await verify_proofs(root, home, with_tree),
+        await _changes_since(root, home, with_tree, exclude),
     )
 
 
@@ -152,8 +196,7 @@ async def _data_root_still_has(root: Path, path: str, digest: Digest) -> bool:
 async def _blob_findings(
     store: ObjectStore,
     root: Path,
-    seal: Seal,
-    manifest: Manifest,
+    sealed: SealWithTree,
     problems: dict[str, str | None],
 ) -> list[Finding]:
     """One finding per listed file whose blob is missing or corrupt.
@@ -162,7 +205,7 @@ async def _blob_findings(
     the finding says whether the file in the data root still holds the
     bytes, which decides whether a new seal can restore the copy."""
     findings: list[Finding] = []
-    for path, digest in manifest.files.items():
+    for path, digest in sealed.manifest.files.items():
         if digest.sha256 not in problems:
             problems[digest.sha256] = await _blob_problem(store, digest.sha256)
         problem = problems[digest.sha256]
@@ -176,27 +219,23 @@ async def _blob_findings(
                     "; the file in the data root does not have these bytes, "
                     "so they are lost at this seal"
                 )
-        findings.append(Finding(seal.id, f"{path}: {problem}"))
+        findings.append(Finding(sealed.seal.id, f"{path}: {problem}"))
     return findings
 
 
 async def verify_history(
-    root: Path,
-    home: Path,
-    authorities: Sequence[Authority],
-    exclude: Collection[str] = (),
+    root: Path, home: Path, exclude: Collection[str] = ()
 ) -> Verification:
     """Check every seal and the chain between them, every blob the
     seals' trees list, verify every proof offline, and report the
     changes since the newest seal whose tree could be read."""
-    named = authorities_by_name(authorities)
     store = object_store(home)
     present = seal_ids(home)
     findings: list[Finding] = []
     statuses: list[SealStatus] = []
     readable: dict[int, Seal] = {}
     blob_problems: dict[str, str | None] = {}
-    newest_with_tree: Seal | None = None
+    newest_with_tree: SealWithTree | None = None
     for seal_id in range(1, (present[-1] if present else 0) + 1):
         if seal_id not in present:
             findings.append(Finding(seal_id, "the seal directory is missing"))
@@ -209,14 +248,19 @@ async def verify_history(
         readable[seal_id] = seal
         findings.extend(_chain_findings(seal, readable.get(seal_id - 1)))
         try:
-            manifest = await read_tree(store, seal.record.tree)
+            with_tree = await seal.with_tree(store)
         except VaultError as error:
             findings.append(Finding(seal_id, f"tree: {error}"))
-        else:
-            newest_with_tree = seal
-            findings.extend(
-                await _blob_findings(store, root, seal, manifest, blob_problems)
+            statuses.append(
+                await _unverifiable_proofs(
+                    seal, f"the seal's tree cannot be read: {error}"
+                )
             )
-        statuses.append(await verify_proofs(seal, named))
+            continue
+        newest_with_tree = with_tree
+        findings.extend(
+            await _blob_findings(store, root, with_tree, blob_problems)
+        )
+        statuses.append(await verify_proofs(root, home, with_tree))
     events = await _changes_since(root, home, newest_with_tree, exclude)
     return Verification(statuses, findings, events)

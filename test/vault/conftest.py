@@ -1,7 +1,7 @@
 """A data root with a vault home inside it and authorities to seal with:
 a working local HMAC authority, one with no key so that every stamp
-fails, and an OpenTimestamps authority against local calendar and
-explorer servers."""
+fails, an OpenTimestamps authority against local calendar and explorer
+servers, and a local RFC 3161 server."""
 
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -10,8 +10,9 @@ import pytest
 
 from support.local_calendar import LocalCalendar
 from support.local_explorer import LocalExplorer
+from support.local_tsa import LocalTsa
 from support.seals import HOME
-from vault.authorities import local_hmac
+from vault.authorities import local_hmac, opentimestamps
 from vault.authorities.config import (
     AuthorityConfig,
     FileFromBytes,
@@ -78,7 +79,24 @@ async def explorer() -> AsyncIterator[LocalExplorer]:
 
 
 @pytest.fixture
-def ots_authority(
-    calendar: LocalCalendar, explorer: LocalExplorer
+async def tsa(tmp_path: Path) -> AsyncIterator[LocalTsa]:
+    server = LocalTsa(tmp_path / "tsa")
+    await server.start()
+    yield server
+    await server.stop()
+
+
+@pytest.fixture
+async def ots_authority(
+    home: Path, calendar: LocalCalendar, explorer: LocalExplorer
 ) -> OpenTimestampsAuthority:
-    return OpenTimestampsAuthority("ots", calendar.url, explorer.url)
+    created = await create_authority(
+        home,
+        "ots",
+        AuthorityConfig(
+            opentimestamps.TYPE,
+            settings={"calendar": calendar.url, "explorer": explorer.url},
+        ),
+    )
+    assert isinstance(created.authority, OpenTimestampsAuthority)
+    return created.authority
