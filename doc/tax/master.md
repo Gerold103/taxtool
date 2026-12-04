@@ -40,7 +40,8 @@ regime that needs it adds its fields.
     field          required  value
     -------------  --------  -------------------------------------------
     street         yes       street and number, as printed
-    postal_code    yes       a string, quoted so a leading zero survives
+    postal_code    yes       text, quoted: YAML reads an unquoted 01067
+                             as a number and drops the zero
     city           yes       the city as printed
     country        yes       the country's name in English
 
@@ -60,7 +61,8 @@ refer to it, each with a list of periods:
 Several addresses may be in use at once, offices in two cities for
 example; the first one in the list without `to` is the one printed on
 documents. The address in force on a date is the one whose period
-contains it.
+contains it. `tax check master` checks that every period names an
+address of `addresses.yaml`, has a `from`, and has no `to` before it.
 
 ## business.yaml
 
@@ -112,8 +114,10 @@ not know.
 
 An address in force on the invoice date is required before an invoice can
 be issued to a counterparty, since the recipient's address is a required
-element of an invoice; `tax check master` reports a customer without one.
-A supplier needs only a name.
+element of an invoice; `tax add invoice --issued` refuses a counterparty
+without one, and `tax check logs` reports an issued invoice whose
+counterparty had none. The master files cannot say who is a customer, so
+`tax check master` does not. A supplier needs only a name.
 
 ## accounts.yaml
 
@@ -148,7 +152,9 @@ A supplier needs only a name.
     ---------  ---------------  ----------------------------------------
     kind       yes              bank, cash, service or crypto
     name       yes              how the account is shown
-    iban       for kind bank    the IBAN without spaces
+    iban       for kind bank    the IBAN, with or without spaces; it is
+                                read without them and its check digits
+                                are verified
     wallet     for kind crypto  the wallet's address or id, as the chain
                                 or the custodian shows it
     broker     no, crypto only  an id from counterparties.yaml, the

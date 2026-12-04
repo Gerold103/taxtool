@@ -171,9 +171,10 @@ every finding, with the file, entry or seal concerned and what was
 expected.
 
 `master` validates the master files against `doc/tax/master.md`: every
-field present with an allowed value, no placeholder left from `init`, no
-duplicate id, every address a counterparty or the business refers to
-defined, and every customer with an address in force.
+field present with an allowed value and no unknown one, no placeholder
+left from `init`, no duplicate id, every period naming an address of
+`addresses.yaml` with a `from` and no `to` before it, and the business
+with an address in use. Each finding names the file and the key.
 
 `law` validates the law files against `doc/tax/law.md`: every category
 with a label, every asset type with a useful life of whole years, no

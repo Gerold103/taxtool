@@ -8,16 +8,19 @@ from taxtool import VERSION
 from taxtool.business import (
     ENV_DIR,
     TAX_DIR,
+    find_business_dir,
     init_business_dir,
     init_env,
 )
 from taxtool.errors import TaxError
+from taxtool.master import check_master
 from vault.errors import VaultError
 
 # File hashing and copying run on this pool via asyncio.to_thread. The tool
 # handles a few documents per session; two workers keep it light while one
 # large file never blocks a second small one.
 THREAD_POOL_SIZE = 2
+CHECKS = ("master",)
 
 
 def limit_thread_pool() -> None:
@@ -44,10 +47,35 @@ def build_parser() -> argparse.ArgumentParser:
         "init-env", help=f"rebuild {TAX_DIR}/{ENV_DIR}/ of a business directory"
     )
     env.add_argument("dir", type=Path, metavar="DIR")
+    check = commands.add_parser(
+        "check", help="report what is wrong in the business directory"
+    )
+    check.add_argument(
+        "what",
+        nargs="?",
+        choices=CHECKS,
+        metavar="WHAT",
+        help=f"one of {', '.join(CHECKS)}; all of them when absent",
+    )
     return parser
 
 
-async def _run(args: argparse.Namespace) -> None:
+async def _check(what: str | None) -> int:
+    root = find_business_dir(Path.cwd())
+    chosen = CHECKS if what is None else (what,)
+    failed = 0
+    for name in chosen:
+        findings = await check_master(root)
+        for finding in findings:
+            print(finding)
+        if findings:
+            failed += 1
+        else:
+            print(f"{name}: no findings")
+    return 1 if failed else 0
+
+
+async def _run(args: argparse.Namespace) -> int:
     match args.command:
         case "init":
             await init_business_dir(args.dir)
@@ -60,6 +88,9 @@ async def _run(args: argparse.Namespace) -> None:
         case "init-env":
             await init_env(args.dir)
             print(f"Rebuilt {args.dir / TAX_DIR}/{ENV_DIR}/.")
+        case "check":
+            return await _check(args.what)
+    return 0
 
 
 async def main(argv: list[str]) -> int:
@@ -70,8 +101,7 @@ async def main(argv: list[str]) -> int:
         parser.print_help()
         return 0
     try:
-        await _run(args)
+        return await _run(args)
     except (TaxError, VaultError) as error:
         print(f"tax: {error}", file=sys.stderr)
         return 1
-    return 0

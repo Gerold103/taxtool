@@ -51,6 +51,19 @@ def env_dir(root: Path) -> Path:
     return root / TAX_DIR / ENV_DIR
 
 
+def find_business_dir(start: Path) -> Path:
+    """The business directory `start` lies in: the nearest directory from
+    `start` upwards that holds `.tax/`, as git finds its repository."""
+    start = start.resolve()
+    for candidate in (start, *start.parents):
+        if tax_dir(candidate).is_dir():
+            return candidate
+    raise TaxError(
+        f"{start} is not inside a business directory: no {TAX_DIR}/ here or "
+        "above"
+    )
+
+
 def _link_tool(env: Path) -> None:
     command = TOOL_DIR / TAX_COMMAND
     if not command.is_file():

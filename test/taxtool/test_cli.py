@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from support.master import FILES, write_master
 from taxtool import VERSION
 from taxtool.business import env_dir, tax_dir
 from taxtool.cli import THREAD_POOL_SIZE, limit_thread_pool, main
@@ -51,6 +52,51 @@ async def test_init_env_rebuilds(
     assert await main(["init-env", str(root)]) == 0
     assert (env_dir(root) / "bin" / "tax").is_symlink()
     assert capsys.readouterr().out.endswith(f"Rebuilt {root}/.tax/env/.\n")
+
+
+async def test_check_master_lists_findings_from_inside_the_directory(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "biz"
+    assert await main(["init", str(root)]) == 0
+    (root / "docs").mkdir()
+    monkeypatch.chdir(root / "docs")
+    capsys.readouterr()
+    assert await main(["check", "master"]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 10
+    assert lines[0] == (
+        "master/addresses.yaml: addresses.office.street: placeholder left "
+        "from init"
+    )
+    assert all("placeholder left from init" in line for line in lines)
+
+
+async def test_check_without_findings_says_so(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "biz"
+    assert await main(["init", str(root)]) == 0
+    for file_name, data in FILES.items():
+        write_master(root, file_name, data)
+    monkeypatch.chdir(root)
+    capsys.readouterr()
+    assert await main(["check"]) == 0
+    assert capsys.readouterr().out == "master: no findings\n"
+
+
+async def test_check_outside_a_business_directory_fails(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert await main(["check"]) == 1
+    assert "not inside a business directory" in capsys.readouterr().err
 
 
 async def test_version_prints_and_exits(

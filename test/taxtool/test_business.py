@@ -11,6 +11,7 @@ from taxtool.business import (
     SKELETON_DIR,
     TOOL_DIR,
     env_dir,
+    find_business_dir,
     init_business_dir,
     init_env,
     tax_dir,
@@ -184,3 +185,18 @@ async def test_init_env_needs_a_business_directory(tmp_path: Path) -> None:
     with pytest.raises(TaxError, match="not a business directory"):
         await init_env(tmp_path)
     assert not (tmp_path / ".tax").exists()
+
+
+async def test_the_business_directory_is_found_from_below(
+    business: Path,
+) -> None:
+    deep = business / "docs" / "2026"
+    deep.mkdir(parents=True)
+    assert find_business_dir(deep) == business.resolve()
+    assert find_business_dir(business) == business.resolve()
+    assert find_business_dir(tax_dir(business) / "master") == business.resolve()
+
+
+def test_outside_a_business_directory_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(TaxError, match="not inside a business directory"):
+        find_business_dir(tmp_path)
