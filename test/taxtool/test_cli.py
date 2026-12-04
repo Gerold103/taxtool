@@ -1,15 +1,56 @@
 import asyncio
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from taxtool import VERSION
+from taxtool.business import env_dir, tax_dir
 from taxtool.cli import THREAD_POOL_SIZE, limit_thread_pool, main
 
 
-async def test_no_arguments_succeeds() -> None:
+async def test_no_arguments_prints_help(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     assert await main([]) == 0
+    assert capsys.readouterr().out.startswith("usage: tax")
+
+
+async def test_init_creates_and_says_what_next(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "biz"
+    assert await main(["init", str(root)]) == 0
+    assert tax_dir(root).is_dir()
+    out = capsys.readouterr().out
+    assert out.startswith(f"Created the business directory {root}.\n")
+    assert "tax check master" in out
+    assert f". {root}/.tax/env/activate" in out
+
+
+async def test_an_error_is_reported_and_returns_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "biz"
+    assert await main(["init", str(root)]) == 0
+    assert await main(["init", str(root)]) == 1
+    captured = capsys.readouterr()
+    assert (
+        captured.err
+        == f"tax: {root} is already a business directory: {root}/.tax exists\n"
+    )
+
+
+async def test_init_env_rebuilds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "biz"
+    assert await main(["init", str(root)]) == 0
+    (env_dir(root) / "bin" / "tax").unlink()
+    assert await main(["init-env", str(root)]) == 0
+    assert (env_dir(root) / "bin" / "tax").is_symlink()
+    assert capsys.readouterr().out.endswith(f"Rebuilt {root}/.tax/env/.\n")
 
 
 async def test_version_prints_and_exits(

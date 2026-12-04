@@ -12,16 +12,33 @@ and `doc/tax/entries.md`; the vault's side in `doc/vault/layout.md`.
     tax init DIR
 
 Creates the business directory as a template to fill in: `.taxignore`
-empty; `.tax/` copied from the skeleton the tool ships,
-`src/taxtool/skeleton/`, which holds `README.md`, `master/` with every
-file of `doc/tax/master.md` and `<replace>` wherever the owner has to
-supply a value, `law/` with the categories and asset types, and
-`templates/` with the blank parameter files of `tax add` and `tax
-invoice render`; and the vault's home with one authority, `local` of
-type `local-hmac-sha256` with a freshly generated key, so that sealing
-works from the first day without a network. It asks nothing; the owner
-edits the master files afterwards and `tax check master` says what is
-still a placeholder.
+empty, unless the owner already keeps one there; `.tax/` copied from the
+skeleton the tool ships, `src/taxtool/skeleton/`, which holds
+`README.md`, `master/` with every file of `doc/tax/master.md` and
+`<replace>` wherever the owner has to supply a value, `law/` with the
+categories and asset types, `templates/` with the blank parameter files
+of `tax add` and `tax invoice render`, and `env/activate`; the vault's
+home with one authority, `local` of type `local-hmac-sha256` with a
+freshly generated key, so that sealing works from the first day without
+a network; and `env/bin/tax`, a link to the command of the tool that ran
+`init`. DIR may already hold the owner's files, which are untouched; it
+may not already hold `.tax/`. It asks nothing; the owner edits the master
+files afterwards and `tax check master` says what is still a
+placeholder.
+
+    . .tax/env/activate
+
+Sourced in bash or zsh, puts `.tax/env/bin/` on the PATH of that shell,
+so that `tax` is the command from then on, as a Python virtual
+environment's `activate` does, and `deactivate` restores the PATH as it
+was. Run instead of sourced, it says so.
+
+    tax init-env DIR
+
+Rebuilds `.tax/env/` of the business directory DIR, and nothing else:
+`activate` from the skeleton and `bin/tax` pointing at the tool that
+ran the command. For when the tool or the business directory has moved,
+or the directory was damaged; nothing in it is a record.
 
 ## Working
 

@@ -1,0 +1,112 @@
+"""The business directory as `doc/tax/layout.md` lays it out: the owner's
+files in any layout, `.taxignore`, and `.tax/` owned by taxtool with the
+vault's home `.tax/.vault/` inside.
+
+`init` writes `.tax/` from the skeleton the tool ships next to this
+package, a directory that mirrors `.tax/` on its first day, and adds what
+the skeleton cannot hold: the vault with one local authority and its
+fresh key, and `.tax/env/bin/tax`, a link to the tool's own command so
+that sourcing `.tax/env/activate` puts `tax` on the PATH. The link names
+this checkout, so `init-env` rebuilds `.tax/env/` when the business
+directory or the tool has moved.
+"""
+
+import asyncio
+import os
+import shutil
+from pathlib import Path
+
+from taxtool.errors import TaxError
+from vault.authorities import local_hmac
+from vault.authorities.config import (
+    AuthorityConfig,
+    FileFromBytes,
+    create_authority,
+)
+from vault.authorities.local_hmac import KEY_FILE, generate_hmac_key
+from vault.errors import VaultError
+from vault.removal import remove_tree
+
+TAX_DIR = ".tax"
+IGNORE_FILE = ".taxignore"
+VAULT_DIR = ".vault"
+ENV_DIR = "env"
+BIN_DIR = "bin"
+TAX_COMMAND = "tax"
+LOCAL_AUTHORITY = "local"
+SKELETON_DIR = Path(__file__).resolve().parent / "skeleton"
+# src/taxtool/business.py -> the checkout holding the `tax` script.
+TOOL_DIR = Path(__file__).resolve().parents[2]
+
+
+def tax_dir(root: Path) -> Path:
+    return root / TAX_DIR
+
+
+def vault_home(root: Path) -> Path:
+    return root / TAX_DIR / VAULT_DIR
+
+
+def env_dir(root: Path) -> Path:
+    return root / TAX_DIR / ENV_DIR
+
+
+def _link_tool(env: Path) -> None:
+    command = TOOL_DIR / TAX_COMMAND
+    if not command.is_file():
+        raise TaxError(f"{command} is missing: the tool's checkout is broken")
+    (env / BIN_DIR).mkdir()
+    os.symlink(command, env / BIN_DIR / TAX_COMMAND)
+
+
+def _init_env(root: Path) -> None:
+    env = env_dir(root)
+    if env.exists():
+        remove_tree(env, root)
+    shutil.copytree(SKELETON_DIR / ENV_DIR, env)
+    _link_tool(env)
+
+
+async def init_env(root: Path) -> None:
+    """Rebuild `.tax/env/` of a business directory from the skeleton and
+    this checkout, replacing whatever is there."""
+    if not tax_dir(root).is_dir():
+        raise TaxError(f"{root} is not a business directory: no {TAX_DIR}/")
+    await asyncio.to_thread(_init_env, root)
+
+
+def _copy_skeleton(root: Path) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(SKELETON_DIR, tax_dir(root))
+
+
+def _write_ignore_file(root: Path) -> None:
+    """An empty `.taxignore`, unless the owner already keeps one."""
+    path = root / IGNORE_FILE
+    if not path.is_file():
+        path.write_text("")
+
+
+async def init_business_dir(root: Path) -> None:
+    """Make `root` a business directory: `.tax/` from the skeleton with
+    the vault, its local authority and the env inside, and `.taxignore`.
+    The owner's files in `root` are untouched. If anything fails after
+    the copy, `.tax/` is removed again so that nothing half made stays."""
+    tax = tax_dir(root)
+    if tax.exists():
+        raise TaxError(f"{root} is already a business directory: {tax} exists")
+    await asyncio.to_thread(_copy_skeleton, root)
+    try:
+        await asyncio.to_thread(_link_tool, env_dir(root))
+        home = vault_home(root)
+        await asyncio.to_thread(home.mkdir)
+        await create_authority(
+            home,
+            LOCAL_AUTHORITY,
+            AuthorityConfig(local_hmac.TYPE),
+            [FileFromBytes(KEY_FILE, generate_hmac_key())],
+        )
+        await asyncio.to_thread(_write_ignore_file, root)
+    except (OSError, VaultError, TaxError) as error:
+        await asyncio.to_thread(remove_tree, tax, root)
+        raise TaxError(f"init {root}: {error}") from error

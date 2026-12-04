@@ -26,6 +26,8 @@ the commands in `doc/tax/cli.md`.
         templates/invoice-render.yaml     blank parameters of a rendering
         var/stage.yaml                    classifications awaiting a seal
         var/<temporary>                   a log file being written
+        env/activate                      puts `tax` on the shell's PATH
+        env/bin/tax                       link to the tool's command
         .vault/                           the vault's home
 
 ## The owner's files
@@ -43,7 +45,8 @@ below it, is left out of seals, and so is `.taxignore` itself, since a
 sealed exclusion list would fix the names of the excluded things in every
 seal. Listing a path is the same as keeping the file outside the business
 directory, a convenience for files the owner wants nearby but not
-tracked. `init` creates the file empty.
+tracked. `init` creates the file empty, or keeps the one the owner put
+there first.
 
 ## taxtool's files
 
@@ -112,6 +115,13 @@ seal` turns the stage into the events of one log file and empties it, and
 `doc/tax/entries.md` describes the loop. No tree ever lists `var/`, and
 deleting it loses the stage and nothing else.
 
+`env/` is this machine's way to the tool: `bin/tax` is a link to the
+`tax` command of the checkout that created the business directory, and
+`activate`, sourced in a shell, puts `bin/` on its PATH until
+`deactivate` takes it off again. The link names
+a place on one machine, so no tree lists `env/`, and `tax init-env`
+rebuilds it wherever the directory or the tool has moved to.
+
 ## Ownership and what a seal covers
 
 Outside `.tax/` the owner owns everything. Inside `.tax/` taxtool owns
@@ -122,7 +132,7 @@ exist.
 
 A seal's tree lists every regular file under the data root except the
 vault's object store, whose blobs the seal commits to by hash instead,
-the vault's stat cache, `.taxignore` and the paths it names, `.tax/var/`,
-and the seal's own directory,
-which the next seal is the first to cover. The vault's side of this is in
+the vault's scratch space and stat cache, `.taxignore` and the paths it
+names, `.tax/var/`, `.tax/env/`, and the seal's own directory, which the
+next seal is the first to cover. The vault's side of this is in
 `doc/vault/layout.md`.

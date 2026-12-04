@@ -1,0 +1,41 @@
+#!/bin/bash
+# Source this file to put `tax` on the PATH for the current shell, and
+# run `deactivate` to take it off again:
+#
+#     . .tax/env/activate
+#
+# `bin/tax` next to it is a link to the tool's own command, which finds
+# its checkout and its Python environment through the link. `tax init-env`
+# rebuilds this directory when the tool or the business directory moved.
+# bash and zsh are supported.
+
+if [ -n "${ZSH_VERSION:-}" ]; then
+    _tax_env="${(%):-%x}"
+elif [ -n "${BASH_VERSION:-}" ]; then
+    _tax_env="${BASH_SOURCE[0]}"
+    if [ "$_tax_env" = "$0" ]; then
+        echo "activate must be sourced, not run: . $0" >&2
+        exit 1
+    fi
+else
+    echo "activate supports bash and zsh" >&2
+    return 1
+fi
+
+_tax_env="$(cd "$(dirname "$_tax_env")" && pwd)"
+
+# Sourcing a second activate replaces the first instead of stacking.
+if [ -n "${_TAX_OLD_PATH:-}" ]; then
+    PATH="$_TAX_OLD_PATH"
+fi
+_TAX_OLD_PATH="$PATH"
+PATH="$_tax_env/bin:$PATH"
+export PATH
+unset _tax_env
+
+deactivate() {
+    PATH="$_TAX_OLD_PATH"
+    export PATH
+    unset _TAX_OLD_PATH
+    unset -f deactivate
+}
