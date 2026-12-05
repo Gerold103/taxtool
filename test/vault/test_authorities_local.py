@@ -5,7 +5,13 @@ from pathlib import Path
 import pytest
 import yaml
 
-from vault.authorities import Authority, Complete, check_root_hash, check_time
+from vault.authorities import (
+    Authority,
+    Complete,
+    ProofState,
+    check_root_hash,
+    check_time,
+)
 from vault.authorities.local_hmac import TOKEN_FILE, LocalHmacAuthority
 from vault.errors import VaultError
 from vault.hashing import digest_bytes
@@ -167,3 +173,13 @@ def test_check_helpers() -> None:
     assert check_root_hash(ROOT) == ROOT
     assert check_time(NOW) == NOW
     assert check_time(NOW.astimezone(timezone(timedelta(hours=5)))) == NOW
+
+
+async def test_proof_state_is_read_from_the_file_name(
+    authority: LocalHmacAuthority, proof_dir: Path
+) -> None:
+    assert authority.proof_state(proof_dir) is None
+    await authority.stamp(ROOT, NOW, proof_dir)
+    assert authority.proof_state(proof_dir) is ProofState.COMPLETE
+    rewrite_token(proof_dir, mac="0" * 64)
+    assert authority.proof_state(proof_dir) is ProofState.COMPLETE

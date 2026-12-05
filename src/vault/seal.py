@@ -34,7 +34,13 @@ from typing import Any
 import yaml
 
 from vault import tree
-from vault.authorities import Authority, Complete, Pending, check_time
+from vault.authorities import (
+    Authority,
+    Complete,
+    Pending,
+    ProofState,
+    check_time,
+)
 from vault.errors import VaultError
 from vault.events import (
     ABANDONED_FILE,
@@ -407,6 +413,35 @@ async def _complete_proofs_of_seal(
         except VaultError as error:
             proofs[name] = Failed(str(error))
     return SealStatus(seal, proofs)
+
+
+def _read_proof_states(
+    seal: Seal, named_authorities: Mapping[str, Authority]
+) -> dict[str, ProofState | Abandoned | Failed]:
+    states: dict[str, ProofState | Abandoned | Failed] = {}
+    for name in seal.record.authorities:
+        directory = proof_dir(seal, name)
+        marker = read_abandoned_marker(directory)
+        if marker is not None:
+            states[name] = marker
+            continue
+        authority = named_authorities.get(name)
+        if authority is None:
+            states[name] = Failed(f"authority {name!r} is not configured")
+            continue
+        state = authority.proof_state(directory)
+        states[name] = Failed("no proof") if state is None else state
+    return states
+
+
+async def read_proof_states(
+    seal: Seal, named_authorities: Mapping[str, Authority]
+) -> dict[str, ProofState | Abandoned | Failed]:
+    """What the proof directories of the seal say, per authority asked,
+    from file names alone: complete, pending, abandoned, or failed for
+    a proof that is not there or an authority that is not configured.
+    Nothing is verified; `verify_proofs` does that."""
+    return await asyncio.to_thread(_read_proof_states, seal, named_authorities)
 
 
 async def complete_proofs(

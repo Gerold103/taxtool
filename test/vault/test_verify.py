@@ -54,7 +54,7 @@ from vault.seal import (
     object_store,
 )
 from vault.tree import read_tree
-from vault.verify import Finding, check_status, verify_history
+from vault.verify import Finding, changes_since_newest, verify_history
 
 PREVIOUS = digest_bytes(b"previous").sha256
 INVOICE = "docs/2026/inv.pdf"
@@ -84,9 +84,9 @@ def append_to_log(root: Path) -> None:
 async def test_status_before_any_seal_lists_every_file_as_new(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
-    status = await check_status(root, home)
-    assert status.newest is None
-    assert status.events == [
+    newest, events = await changes_since_newest(root, home)
+    assert newest is None
+    assert events == [
         FileAdded("config.yaml"),
         FileAdded("docs/2026/inv.pdf"),
         FileAdded("log/l.yaml"),
@@ -101,19 +101,18 @@ async def test_status_ignores_the_scratch_space(
     leftover = home / VAR_DIR / "authorities" / "new" / "key"
     leftover.parent.mkdir(parents=True)
     leftover.write_bytes(b"half")
-    status = await check_status(root, home)
-    assert status.events == []
+    _, events = await changes_since_newest(root, home)
+    assert events == []
 
 
 async def test_status_right_after_a_seal_reports_no_changes(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
     await create_seal(root, home, [local_authority], NOW)
-    status = await check_status(root, home)
-    assert status.newest is not None
-    assert status.newest.seal.id == 1
-    assert status.newest.proofs == {"local": Complete(NOW)}
-    assert status.events == []
+    newest, events = await changes_since_newest(root, home)
+    assert newest is not None
+    assert newest.id == 1
+    assert events == []
 
 
 async def test_status_reports_changes_since_the_newest_seal(
@@ -123,8 +122,8 @@ async def test_status_reports_changes_since_the_newest_seal(
     append_to_log(root)
     (root / "docs" / "2026" / "inv-2.pdf").write_bytes(b"%PDF-1.7\n")
     (root / "config.yaml").unlink()
-    status = await check_status(root, home)
-    assert status.events == [
+    _, events = await changes_since_newest(root, home)
+    assert events == [
         FileAdded("docs/2026/inv-2.pdf"),
         FileChanged("log/l.yaml"),
         FileDeleted("config.yaml"),
@@ -136,8 +135,8 @@ async def test_status_reports_a_renamed_file_as_moved(
 ) -> None:
     await create_seal(root, home, [local_authority], NOW)
     (root / INVOICE).rename(root / "docs" / "2026" / "invoice.pdf")
-    status = await check_status(root, home)
-    assert status.events == [FileMoved(INVOICE, "docs/2026/invoice.pdf")]
+    _, events = await changes_since_newest(root, home)
+    assert events == [FileMoved(INVOICE, "docs/2026/invoice.pdf")]
 
 
 async def test_status_reports_authorities_by_directory(
@@ -150,14 +149,14 @@ async def test_status_reports_authorities_by_directory(
         AuthorityConfig(local_hmac.TYPE),
         [FileFromBytes(KEY_FILE, generate_hmac_key())],
     )
-    status = await check_status(root, home)
-    assert status.events == [AuthorityAdded("second")]
+    _, events = await changes_since_newest(root, home)
+    assert events == [AuthorityAdded("second")]
 
     await create_seal(root, home, [local_authority], LATER)
     local_authority.key_file.write_bytes(generate_hmac_key())
     shutil.rmtree(authority_dir(home, "second"))
-    status = await check_status(root, home)
-    assert status.events == [
+    _, events = await changes_since_newest(root, home)
+    assert events == [
         AuthorityChanged("local"),
         AuthorityRemoved("second"),
     ]
@@ -173,15 +172,15 @@ async def test_status_reports_an_older_seals_proof_completed(
 ) -> None:
     await create_seal(root, home, [local_authority, ots_authority], NOW)
     await create_seal(root, home, [local_authority], LATER)
-    status = await check_status(root, home)
-    assert status.events == []
+    _, events = await changes_since_newest(root, home)
+    assert events == []
 
     explorer.headers[HEIGHT] = calendar.mine(HEIGHT, MINED)
     await complete_proofs(home, [local_authority, ots_authority], 1)
-    status = await check_status(root, home)
-    assert status.events == [ProofCompleted(1, "ots")]
-    assert status.newest is not None
-    assert status.newest.proofs == {"local": Complete(LATER)}
+    newest, events = await changes_since_newest(root, home)
+    assert events == [ProofCompleted(1, "ots")]
+    assert newest is not None
+    assert newest.id == 2
 
 
 async def test_status_reports_an_older_seals_proof_abandoned(
@@ -193,34 +192,33 @@ async def test_status_reports_an_older_seals_proof_abandoned(
     await create_seal(root, home, [local_authority, ots_authority], NOW)
     await create_seal(root, home, [local_authority], LATER)
     await abandon_proof(home, 1, "ots", LATER, "calendar gone")
-    status = await check_status(root, home)
-    assert status.events == [ProofAbandoned(1, "ots")]
+    _, events = await changes_since_newest(root, home)
+    assert events == [ProofAbandoned(1, "ots")]
 
 
-async def test_status_reports_the_newest_seals_pending_proof(
+async def test_history_reports_the_newest_seals_pending_proof(
     root: Path,
     home: Path,
     local_authority: LocalHmacAuthority,
     ots_authority: OpenTimestampsAuthority,
 ) -> None:
     await create_seal(root, home, [local_authority, ots_authority], NOW)
-    status = await check_status(root, home)
-    assert status.newest is not None
-    assert status.newest.proofs["local"] == Complete(NOW)
-    assert isinstance(status.newest.proofs["ots"], Pending)
+    [sealed] = (await verify_history(root, home)).seals
+    assert sealed.proofs["local"] == Complete(NOW)
+    assert isinstance(sealed.proofs["ots"], Pending)
 
 
-async def test_status_catches_a_rewritten_newest_record(
+async def test_history_catches_a_rewritten_newest_record(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
     created = await create_seal(root, home, [local_authority], NOW)
     rewrite_record(created.seal, time=LATER.isoformat())
-    status = await check_status(root, home)
-    assert status.newest is not None
-    failed = status.newest.proofs["local"]
+    verification = await verify_history(root, home)
+    [sealed] = verification.seals
+    failed = sealed.proofs["local"]
     assert isinstance(failed, Failed)
     assert "is for hash" in failed.why
-    assert status.events == []
+    assert verification.events == []
 
 
 async def test_status_catches_a_rewritten_older_record(
@@ -229,8 +227,8 @@ async def test_status_catches_a_rewritten_older_record(
     first = await create_seal(root, home, [local_authority], NOW)
     await create_seal(root, home, [local_authority], LATER)
     rewrite_record(first.seal, time=LATER.isoformat())
-    status = await check_status(root, home)
-    assert status.events == [SealTampered(1)]
+    _, events = await changes_since_newest(root, home)
+    assert events == [SealTampered(1)]
 
 
 async def test_status_fails_loudly_on_an_unreadable_newest_tree(
@@ -239,7 +237,7 @@ async def test_status_fails_loudly_on_an_unreadable_newest_tree(
     created = await create_seal(root, home, [local_authority], NOW)
     object_store(home).path(created.seal.record.tree.sha256).unlink()
     with pytest.raises(VaultError, match="no object"):
-        await check_status(root, home)
+        await changes_since_newest(root, home)
 
 
 async def test_history_of_a_clean_chain_has_no_findings(
@@ -377,9 +375,6 @@ async def test_an_old_proof_verifies_with_the_key_that_made_it(
         {"local": Complete(NOW)},
         {"local": Complete(LATER)},
     ]
-    status = await check_status(root, home)
-    assert status.newest is not None
-    assert status.newest.proofs == {"local": Complete(LATER)}
     rebuilt = home / VAR_DIR / "authorities"
     assert [p.name for p in rebuilt.iterdir()] == ["local"]
 
@@ -412,9 +407,8 @@ async def test_a_proof_fails_when_the_seal_does_not_list_its_authority(
     await create_seal(
         root, home, [local_authority], NOW, exclude=[str(HOME / "authorities")]
     )
-    status = await check_status(root, home)
-    assert status.newest is not None
-    assert status.newest.proofs == {
+    [sealed] = (await verify_history(root, home)).seals
+    assert sealed.proofs == {
         "local": Failed(
             "authority local: seal 1 does not list "
             f"{HOME}/authorities/local/{AUTHORITY_FILE}"

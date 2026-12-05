@@ -8,7 +8,7 @@ import yaml
 
 from support.local_calendar import PENDING_TEXT, LocalCalendar
 from support.local_explorer import LocalExplorer
-from vault.authorities import Authority, Complete, Pending
+from vault.authorities import Authority, Complete, Pending, ProofState
 from vault.authorities.opentimestamps import (
     COMPLETE_FILE,
     HEADER_FILE,
@@ -305,3 +305,16 @@ async def test_explorer_without_the_block_fails_completion(
     with pytest.raises(VaultError, match=f"block-height/{HEIGHT} answered"):
         await authority.complete(ROOT, proof_dir)
     assert files(proof_dir) == {PENDING_FILE, STAMP_FILE}
+
+
+async def test_proof_state_is_read_from_the_file_names(
+    authority: OpenTimestampsAuthority,
+    proof_dir: Path,
+    calendar: LocalCalendar,
+    explorer: LocalExplorer,
+) -> None:
+    assert authority.proof_state(proof_dir) is None
+    await stamp_and_mine(authority, proof_dir, calendar, explorer)
+    assert authority.proof_state(proof_dir) is ProofState.PENDING
+    await authority.complete(ROOT, proof_dir)
+    assert authority.proof_state(proof_dir) is ProofState.COMPLETE

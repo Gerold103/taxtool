@@ -1,9 +1,9 @@
 """Reading the seals back: what changed since the newest one, and whether
 the whole history still holds.
 
-`check_status` compares the working tree with the newest seal's tree and
-reports the difference as events, and reports what the newest seal's
-proofs are. The newest seal's own directory is left out of the comparison,
+`changes_since_newest` compares the working tree with the newest seal's
+tree and reports the difference as events, verifying nothing. The newest
+seal's own directory is left out of the comparison,
 as git leaves the HEAD commit out of `git status`: its record and proofs
 are the seal, not changes to it. No tree covers that directory yet, so
 the newest seal is protected by its proofs alone, and tampering with its
@@ -61,15 +61,6 @@ class Finding:
 
     seal_id: int
     what: str
-
-
-@dataclass(frozen=True)
-class Status:
-    """The newest seal with its proof statuses, or None before the first
-    seal, and what changed since it."""
-
-    newest: SealStatus | None
-    events: list[Event]
 
 
 @dataclass(frozen=True)
@@ -138,20 +129,17 @@ async def _unverifiable_proofs(seal: Seal, why: str) -> SealStatus:
     return SealStatus(seal, proofs)
 
 
-async def check_status(
+async def changes_since_newest(
     root: Path, home: Path, exclude: Collection[str] = ()
-) -> Status:
-    """The newest seal's proofs, verified offline, and the changes since
-    it. Raises if the newest seal cannot be read; `verify_history` says
-    what is wrong with it."""
+) -> tuple[Seal | None, list[Event]]:
+    """The newest seal, None before the first, and what changed since it.
+    Nothing is verified. Raises if the newest seal or its tree cannot be
+    read; `verify_history` says what is wrong with it."""
     newest = await latest_seal(home)
     if newest is None:
-        return Status(None, await _changes_since(root, home, None, exclude))
+        return None, await _changes_since(root, home, None, exclude)
     with_tree = await newest.with_tree(object_store(home))
-    return Status(
-        await verify_proofs(root, home, with_tree),
-        await _changes_since(root, home, with_tree, exclude),
-    )
+    return newest, await _changes_since(root, home, with_tree, exclude)
 
 
 def _chain_findings(seal: Seal, before: Seal | None) -> list[Finding]:

@@ -9,7 +9,7 @@ from support.local_calendar import LocalCalendar
 from support.local_explorer import LocalExplorer
 from support.seals import HEIGHT, HOME, LATER, MINED, NOW, is_read_only
 from vault import tree
-from vault.authorities import Complete, Pending
+from vault.authorities import Authority, Complete, Pending, ProofState
 from vault.authorities.local_hmac import TOKEN_FILE, LocalHmacAuthority
 from vault.authorities.opentimestamps import (
     COMPLETE_FILE,
@@ -40,6 +40,7 @@ from vault.seal import (
     load_seal,
     object_store,
     proof_dir,
+    read_proof_states,
     seal_ids,
     unsealed_paths,
 )
@@ -372,6 +373,54 @@ async def test_complete_reports_an_unconfigured_authority(
     assert report.proofs == {
         "local": Failed("authority 'local' is not configured")
     }
+
+
+async def test_proof_states_come_from_the_files_alone(
+    root: Path,
+    home: Path,
+    local_authority: LocalHmacAuthority,
+    ots_authority: OpenTimestampsAuthority,
+    calendar: LocalCalendar,
+    explorer: LocalExplorer,
+) -> None:
+    status = await create_seal(
+        root, home, [local_authority, ots_authority], NOW
+    )
+    named: dict[str, Authority] = {
+        "local": local_authority,
+        "ots": ots_authority,
+    }
+    assert await read_proof_states(status.seal, named) == {
+        "local": ProofState.COMPLETE,
+        "ots": ProofState.PENDING,
+    }
+    explorer.headers[HEIGHT] = calendar.mine(HEIGHT, MINED)
+    await complete_proofs(home, [local_authority, ots_authority])
+    assert await read_proof_states(status.seal, named) == {
+        "local": ProofState.COMPLETE,
+        "ots": ProofState.COMPLETE,
+    }
+    (proof_dir(status.seal, "local") / TOKEN_FILE).write_text("garbage\n")
+    assert (await read_proof_states(status.seal, named))["local"] == (
+        ProofState.COMPLETE
+    )
+    assert await read_proof_states(status.seal, {"ots": ots_authority}) == {
+        "local": Failed("authority 'local' is not configured"),
+        "ots": ProofState.COMPLETE,
+    }
+
+
+async def test_proof_states_report_abandoned_and_missing_proofs(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    status = await create_seal(root, home, [local_authority], NOW)
+    (proof_dir(status.seal, "local") / TOKEN_FILE).unlink()
+    named = {"local": local_authority}
+    assert await read_proof_states(status.seal, named) == {
+        "local": Failed("no proof")
+    }
+    marker = await abandon_proof(home, 1, "local", LATER, "key lost")
+    assert await read_proof_states(status.seal, named) == {"local": marker}
 
 
 async def test_complete_one_seal_or_all(

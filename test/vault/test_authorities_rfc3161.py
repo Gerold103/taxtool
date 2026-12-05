@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from support.local_tsa import CHAIN, DATA, LocalTsa
-from vault.authorities import Authority, Complete
+from vault.authorities import Authority, Complete, ProofState
 from vault.authorities.rfc3161 import (
     QUERY_FILE,
     TOKEN_FILE,
@@ -169,3 +169,11 @@ def test_parse_time_formats() -> None:
         parse_time("Status: Granted.")
     with pytest.raises(VaultError, match="unreadable time"):
         parse_time("Time stamp: yesterday")
+
+
+async def test_proof_state_is_read_from_the_file_name(
+    authority: Rfc3161Authority, proof_dir: Path, tsa: LocalTsa
+) -> None:
+    assert authority.proof_state(proof_dir) is None
+    await authority.stamp(ROOT, datetime.now(UTC), proof_dir)
+    assert authority.proof_state(proof_dir) is ProofState.COMPLETE

@@ -20,6 +20,7 @@ import aiohttp
 
 from vault.authorities import (
     Complete,
+    ProofState,
     check_root_hash,
     required_file,
     text_setting,
@@ -155,3 +156,8 @@ class Rfc3161Authority:
             "-attime", str(int(time.timestamp())),
         )  # fmt: skip
         return Complete(time)
+
+    def proof_state(self, proof_dir: Path) -> ProofState | None:
+        if (proof_dir / TOKEN_FILE).is_file():
+            return ProofState.COMPLETE
+        return None

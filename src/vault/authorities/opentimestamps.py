@@ -31,6 +31,7 @@ import yaml
 from vault.authorities import (
     Complete,
     Pending,
+    ProofState,
     check_root_hash,
     check_time,
     text_setting,
@@ -227,3 +228,10 @@ class OpenTimestampsAuthority:
 
     async def verify(self, root: str, proof_dir: Path) -> Complete | Pending:
         return await asyncio.to_thread(self._verify, root, proof_dir)
+
+    def proof_state(self, proof_dir: Path) -> ProofState | None:
+        if (proof_dir / COMPLETE_FILE).is_file():
+            return ProofState.COMPLETE
+        if (proof_dir / PENDING_FILE).is_file():
+            return ProofState.PENDING
+        return None

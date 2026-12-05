@@ -244,7 +244,10 @@ seal nor an event records it.
 
 The newest seal's own directory is left out of the comparison, as the
 HEAD commit is left out of `git status`: its record and proofs are the
-seal, not changes to it. Its proofs are reported by verification instead.
+seal, not changes to it. What state each proof is in, complete, pending
+or abandoned, is read from the names of the files in its directory
+without verifying anything, so that a status can be shown offline and
+cheaply; whether a proof holds is verification's question.
 
 Verification checks every seal and reports findings about the whole: a
 seal directory missing, a record unreadable or naming the wrong id, a

@@ -16,11 +16,20 @@ that is absent or does not hold is a VaultError saying why.
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol, Self
 
 from vault.errors import VaultError
 from vault.hashing import is_sha256_hex
+
+
+class ProofState(StrEnum):
+    """What the files of a proof directory say about the proof, read
+    without verifying anything."""
+
+    COMPLETE = "complete"
+    PENDING = "pending"
 
 
 @dataclass(frozen=True)
@@ -62,6 +71,10 @@ class Authority(Protocol):
     async def verify(self, root: str, proof_dir: Path) -> Complete | Pending:
         """Check the proof in `proof_dir` for `root`, offline. Raise
         VaultError saying what is wrong if it does not hold."""
+
+    def proof_state(self, proof_dir: Path) -> ProofState | None:
+        """What the file names in `proof_dir` say: a complete or a pending
+        proof, or None when there is none. Nothing is read or checked."""
 
 
 def check_root_hash(root: str) -> str:
