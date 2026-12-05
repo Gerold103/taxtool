@@ -3,6 +3,7 @@ from typing import Any
 
 import pytest
 
+from support.seals import NOW
 from support.yamledit import Edit, drop_key, edit_yaml_file, set_key
 from taxtool.business import init_business_dir
 from taxtool.check import Finding
@@ -18,7 +19,7 @@ async def business(tmp_path: Path) -> Path:
     """A business directory with the law files the tool ships, which are
     the lists themselves and pass."""
     root = tmp_path / "biz"
-    await init_business_dir(root)
+    await init_business_dir(root, NOW)
     return root
 
 

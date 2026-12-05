@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from support.master import ADDRESSES, FILES, write_master
+from support.seals import NOW
 from support.yamledit import Edit, drop_key, edit_yaml_file, set_key
 from taxtool.business import init_business_dir
 from taxtool.check import Finding, is_id
@@ -26,7 +27,7 @@ async def business(tmp_path: Path) -> Path:
     """A business directory whose master files are the examples of
     doc/tax/master.md, which pass."""
     root = tmp_path / "biz"
-    await init_business_dir(root)
+    await init_business_dir(root, NOW)
     for file_name, data in FILES.items():
         write_master(root, file_name, data)
     return root
@@ -72,7 +73,7 @@ async def test_the_skeleton_reports_exactly_its_placeholders(
     tmp_path: Path,
 ) -> None:
     root = tmp_path / "biz"
-    await init_business_dir(root)
+    await init_business_dir(root, NOW)
     placeholder = "placeholder left from init"
     assert await check_master(root) == [
         Finding("master/addresses.yaml: addresses.office.street", placeholder),

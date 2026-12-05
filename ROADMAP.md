@@ -61,6 +61,12 @@ and nobody re-derives them. `doc/risks.md` holds what they prove.
   configurable by users like any other; it proves nothing to third
   parties. RFC 3161 supplies the precise time, OpenTimestamps the
   "existed no later than this block" bound. Both are wanted on a seal.
+- `init` makes seal 1 over `.tax/` alone, so that the books start from
+  a sealed baseline and nothing taxtool wrote needs classifying, while
+  the owner's files already in the directory stay changes to classify;
+  there is therefore always a newest seal, and no seal is an error.
+  `status` is offline and reports a proof's state from the files in its
+  directory without verifying it; verification is `check`'s.
 
 ## Phase 1: records and seals
 - `check` with its logs, stage, vault and seal

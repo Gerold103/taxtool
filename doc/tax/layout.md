@@ -53,7 +53,9 @@ there first.
 Everything taxtool writes is under `.tax/`, and all of it is sealed.
 `init` writes it from `src/taxtool/skeleton/`, a directory in the tool
 that mirrors `.tax/` with `README.md`, `master/`, `law/` and
-`templates/` as they are on the first day.
+`templates/` as they are on the first day, and seals it at once as seal
+1, over `.tax/` alone: the owner's files already in the directory are
+changes to classify, like every file that comes later.
 
 `README.md` is one page for a person who opens the folder without the
 tool: what the directories hold and how to verify a seal with standard

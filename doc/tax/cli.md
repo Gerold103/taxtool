@@ -21,10 +21,13 @@ of `tax add` and `tax invoice render`, and `env/activate`; the vault's
 home with one authority, `local` of type `local-hmac-sha256` with a
 freshly generated key, so that sealing works from the first day without
 a network; and `env/bin/tax`, a link to the command of the tool that ran
-`init`. DIR may already hold the owner's files, which are untouched; it
-may not already hold `.tax/`. It asks nothing; the owner edits the master
-files afterwards and `tax check master` says what is still a
-placeholder.
+`init`. It ends with seal 1, made with that authority over `.tax/` alone,
+so that the books start from a sealed baseline of the files as `init`
+wrote them. DIR may already hold the owner's files, which are untouched
+and left out of that seal, so that they stay changes to classify like
+any later file; it may not already hold `.tax/`. It asks nothing; the
+owner edits the master files afterwards and `tax check master` says what
+is still a placeholder.
 
     . .tax/env/activate
 

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from support.seals import NOW
+from support.seals import LATER, NOW
 from taxtool import VERSION
 from taxtool.business import (
     SKELETON_DIR,
@@ -20,7 +20,7 @@ from taxtool.business import (
 from taxtool.errors import TaxError
 from vault.authorities import Complete, local_hmac
 from vault.authorities.config import collect_authorities
-from vault.seal import create_seal
+from vault.seal import create_seal, object_store
 
 UNSEALED = [".taxignore", ".tax/env"]
 
@@ -28,7 +28,7 @@ UNSEALED = [".taxignore", ".tax/env"]
 @pytest.fixture
 async def business(tmp_path: Path) -> Path:
     root = tmp_path / "biz"
-    await init_business_dir(root)
+    await init_business_dir(root, NOW)
     return root
 
 
@@ -67,26 +67,40 @@ async def test_init_copies_the_skeleton_file_for_file(business: Path) -> None:
     skeleton = files_below(SKELETON_DIR)
     assert "README.md" in skeleton
     assert "env/activate" in skeleton
-    copied = files_below(tax_dir(business))
-    assert {p: copied[p] for p in skeleton} == skeleton
-    assert set(copied) - set(skeleton) == {
-        ".vault/authorities/local/authority.yaml",
-        ".vault/authorities/local/key",
+    copied = {
+        path: content
+        for path, content in files_below(tax_dir(business)).items()
+        if not path.startswith(".vault/")
     }
+    assert copied == skeleton
     activate = tax_dir(business) / "env" / "activate"
     assert activate.stat().st_mode & stat.S_IXUSR
 
 
-async def test_init_creates_a_local_authority_that_seals(
-    business: Path,
-) -> None:
-    [found] = await collect_authorities(vault_home(business))
+async def test_init_seals_the_tax_directory_alone(tmp_path: Path) -> None:
+    root = tmp_path / "biz"
+    (root / "docs").mkdir(parents=True)
+    (root / "docs" / "contract.pdf").write_bytes(b"%PDF-1.7\n")
+    sealed = await init_business_dir(root, NOW)
+    assert sealed.seal.id == 1
+    assert sealed.proofs == {"local": Complete(NOW)}
+    [found] = await collect_authorities(vault_home(root))
     assert found.config.type == local_hmac.TYPE
     assert found.authority.name == "local"
-    status = await create_seal(
-        business, vault_home(business), [found.authority], NOW, UNSEALED
+    with_tree = await sealed.seal.with_tree(object_store(vault_home(root)))
+    listed = set(with_tree.manifest.files)
+    assert all(path.startswith(".tax/") for path in listed)
+    assert not any(
+        path.startswith((".tax/var/", ".tax/env/")) for path in listed
     )
-    assert status.proofs == {"local": Complete(NOW)}
+    assert ".tax/master/business.yaml" in listed
+    assert ".tax/.vault/authorities/local/key" in listed
+    assert "docs/contract.pdf" not in listed
+    assert ".taxignore" not in listed
+    second = await create_seal(
+        root, vault_home(root), [found.authority], LATER, UNSEALED
+    )
+    assert second.seal.id == 2
 
 
 async def test_init_keeps_the_owners_files_and_ignore_file(
@@ -96,7 +110,7 @@ async def test_init_keeps_the_owners_files_and_ignore_file(
     (root / "docs").mkdir(parents=True)
     (root / "docs" / "contract.pdf").write_bytes(b"%PDF-1.7\n")
     (root / ".taxignore").write_text("drafts\n")
-    await init_business_dir(root)
+    await init_business_dir(root, NOW)
     assert (root / "docs" / "contract.pdf").read_bytes() == b"%PDF-1.7\n"
     assert (root / ".taxignore").read_text() == "drafts\n"
     assert tax_dir(root).is_dir()
@@ -105,7 +119,7 @@ async def test_init_keeps_the_owners_files_and_ignore_file(
 async def test_init_refuses_a_business_directory(business: Path) -> None:
     key = (vault_home(business) / "authorities" / "local" / "key").read_bytes()
     with pytest.raises(TaxError, match="already a business directory"):
-        await init_business_dir(business)
+        await init_business_dir(business, NOW)
     assert (
         vault_home(business) / "authorities" / "local" / "key"
     ).read_bytes() == key
@@ -115,7 +129,7 @@ async def test_a_failed_init_leaves_no_tax_directory(tmp_path: Path) -> None:
     root = tmp_path / "biz"
     (root / ".taxignore").mkdir(parents=True)
     with pytest.raises(TaxError, match=f"init {root}: .*directory"):
-        await init_business_dir(root)
+        await init_business_dir(root, NOW)
     assert not tax_dir(root).exists()
     assert (root / ".taxignore").is_dir()
 

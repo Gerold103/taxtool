@@ -26,6 +26,7 @@ async def test_init_creates_and_says_what_next(
     assert tax_dir(root).is_dir()
     out = capsys.readouterr().out
     assert out.startswith(f"Created the business directory {root}.\n")
+    assert "Seal 1 covers .tax/: local complete.\n" in out
     assert "tax check master" in out
     assert f". {root}/.tax/env/activate" in out
 

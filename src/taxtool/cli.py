@@ -1,7 +1,9 @@
 import argparse
 import asyncio
 import sys
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 
 from taxtool import VERSION
@@ -16,7 +18,9 @@ from taxtool.check import Finding
 from taxtool.errors import TaxError
 from taxtool.law import check_law
 from taxtool.master import check_master
+from vault.authorities import Complete, Pending
 from vault.errors import VaultError
+from vault.seal import Abandoned, Failed, ProofStatus
 
 # File hashing and copying run on this pool via asyncio.to_thread. The tool
 # handles a few documents per session; two workers keep it light while one
@@ -62,6 +66,23 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def proof_words(proofs: Mapping[str, ProofStatus]) -> str:
+    """Each authority with the state of its proof, as `local complete,
+    ots pending`."""
+    words = []
+    for name, proof in proofs.items():
+        match proof:
+            case Complete():
+                words.append(f"{name} complete")
+            case Pending():
+                words.append(f"{name} pending")
+            case Abandoned():
+                words.append(f"{name} abandoned")
+            case Failed(why=why):
+                words.append(f"{name} failed: {why}")
+    return ", ".join(words)
+
+
 async def _findings(root: Path, name: str) -> list[Finding]:
     match name:
         case "master":
@@ -89,8 +110,12 @@ async def _check(what: str | None) -> int:
 async def _run(args: argparse.Namespace) -> int:
     match args.command:
         case "init":
-            await init_business_dir(args.dir)
+            sealed = await init_business_dir(args.dir, datetime.now(UTC))
             print(f"Created the business directory {args.dir}.")
+            print(
+                f"Seal {sealed.seal.id} covers {TAX_DIR}/: "
+                f"{proof_words(sealed.proofs)}."
+            )
             print(
                 f"Fill in {args.dir / TAX_DIR}/master/, then `tax check "
                 f"master`; `. {args.dir / TAX_DIR}/{ENV_DIR}/activate` puts "
