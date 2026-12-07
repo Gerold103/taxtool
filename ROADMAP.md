@@ -69,8 +69,8 @@ and nobody re-derives them. `doc/risks.md` holds what they prove.
   directory without verifying it; verification is `check`'s.
 
 ## Phase 1: records and seals
-- `check` with its logs, stage, vault and seal
-  checks, `status`, `seal`, `reset`, `authority`, and `log`, the walk
+- `check` with its logs, stage, vault and seal checks, `status` with
+  the stage, `seal`, `reset`, `authority`, and `log`, the walk
   over the seals with the proof states, the events and the changed paths
   of each. The log a seal covers is found as the one new file under
   `.tax/logs/` in the tree diff against the previous seal; tags on a

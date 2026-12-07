@@ -117,6 +117,56 @@ async def test_check_outside_a_business_directory_fails(
     assert "not inside a business directory" in capsys.readouterr().err
 
 
+async def test_status_prints_the_seal_and_the_changes(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "biz"
+    assert await main(["init", str(root)]) == 0
+    monkeypatch.chdir(root)
+    capsys.readouterr()
+    assert await main(["status"]) == 0
+    first = capsys.readouterr().out.splitlines()
+    assert first[0].startswith("Seal 1 of 20")
+    assert first[0].endswith(": local complete")
+    assert first[1:] == ["Nothing to classify."]
+    (root / "docs").mkdir()
+    (root / "docs" / "inv.pdf").write_bytes(b"%PDF-1.7\n")
+    (root / ".tax" / "master" / "business.yaml").write_text("version: 1\n")
+    assert await main(["status"]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "Unclassified changes:",
+        "  added    docs/inv.pdf  (tax add)",
+        "  changed  .tax/master/business.yaml  (tax amend)",
+    ]
+
+
+async def test_status_reports_the_failure_state_and_fails(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "biz"
+    assert await main(["init", str(root)]) == 0
+    planted = root / ".tax" / "logs" / "2026" / "12" / "05" / "log_000001.yaml"
+    planted.parent.mkdir(parents=True)
+    planted.write_text("[]\n")
+    monkeypatch.chdir(root)
+    capsys.readouterr()
+    assert await main(["status"]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1] == (
+        "Failure state: .tax/logs/ differs from seal 1 without a staged "
+        "amendment:"
+    )
+    assert (
+        lines[2] == "  added    .tax/logs/2026/12/05/log_000001.yaml  (tax add)"
+    )
+    assert "tax reset --hard" in lines[3]
+    assert len(lines) == 4
+
+
 async def test_version_prints_and_exits(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

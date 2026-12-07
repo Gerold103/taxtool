@@ -9,6 +9,7 @@ from pathlib import Path
 from taxtool import VERSION
 from taxtool.business import (
     ENV_DIR,
+    LOGS_DIR,
     TAX_DIR,
     find_business_dir,
     init_business_dir,
@@ -18,8 +19,25 @@ from taxtool.check import Finding
 from taxtool.errors import TaxError
 from taxtool.law import check_law
 from taxtool.master import check_master
-from vault.authorities import Complete, Pending
+from taxtool.status import FileEvent, read_status
+from vault.authorities import Complete, Pending, ProofPhase
 from vault.errors import VaultError
+from vault.events import (
+    AuthorityAdded,
+    AuthorityChanged,
+    AuthorityRemoved,
+    Event,
+    FileAdded,
+    FileChanged,
+    FileDeleted,
+    FileMoved,
+    ProofAbandoned,
+    ProofCompleted,
+    ProofTampered,
+    SealAdded,
+    SealRemoved,
+    SealTampered,
+)
 from vault.seal import Abandoned, Failed, ProofStatus
 
 # File hashing and copying run on this pool via asyncio.to_thread. The tool
@@ -63,24 +81,95 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="WHAT",
         help=f"one of {', '.join(CHECKS)}; all of them when absent",
     )
+    commands.add_parser(
+        "status", help="what changed since the last seal and what it needs"
+    )
     return parser
 
 
-def proof_words(proofs: Mapping[str, ProofStatus]) -> str:
+def describe_proofs(proofs: Mapping[str, ProofStatus | ProofPhase]) -> str:
     """Each authority with the state of its proof, as `local complete,
     ots pending`."""
     words = []
     for name, proof in proofs.items():
         match proof:
-            case Complete():
+            case Complete() | ProofPhase.COMPLETE:
                 words.append(f"{name} complete")
-            case Pending():
+            case Pending() | ProofPhase.PENDING:
                 words.append(f"{name} pending")
             case Abandoned():
                 words.append(f"{name} abandoned")
             case Failed(why=why):
                 words.append(f"{name} failed: {why}")
     return ", ".join(words)
+
+
+def describe_change(event: FileEvent) -> str:
+    """One owner's change as the status prints it: the vault's kind of
+    change, the path, and the verb that classifies it."""
+    match event:
+        case FileAdded(path=path):
+            return f"added    {path}  (tax add)"
+        case FileChanged(path=path):
+            return f"changed  {path}  (tax amend)"
+        case FileDeleted(path=path):
+            return f"deleted  {path}  (tax rm)"
+        case FileMoved(from_path=from_path, to_path=to_path):
+            return f"moved    {from_path} -> {to_path}  (tax add)"
+
+
+def describe_vault_event(event: Event) -> str:
+    match event:
+        case ProofCompleted(seal=seal, authority=authority):
+            return f"proof of seal {seal} by {authority} completed"
+        case ProofAbandoned(seal=seal, authority=authority):
+            return f"proof of seal {seal} by {authority} abandoned"
+        case ProofTampered(seal=seal, authority=authority, path=path):
+            return f"proof of seal {seal} by {authority} tampered: {path}"
+        case SealAdded(seal=seal):
+            return f"seal {seal} added"
+        case SealRemoved(seal=seal):
+            return f"seal {seal} removed"
+        case SealTampered(seal=seal):
+            return f"seal {seal} tampered"
+        case AuthorityAdded(name=name):
+            return f"authority {name} added"
+        case AuthorityChanged(name=name):
+            return f"authority {name} changed"
+        case AuthorityRemoved(name=name):
+            return f"authority {name} removed"
+        case _:
+            return describe_change(event)
+
+
+async def _status() -> int:
+    status = await read_status(find_business_dir(Path.cwd()))
+    record = status.newest.record
+    print(
+        f"Seal {record.id} of {record.time.isoformat(sep=' ')}: "
+        f"{describe_proofs(status.proofs)}"
+    )
+    if status.failure:
+        print(
+            f"Failure state: {TAX_DIR}/{LOGS_DIR}/ differs from seal "
+            f"{record.id} without a staged amendment:"
+        )
+        for event in status.failure:
+            print(f"  {describe_change(event)}")
+        print(
+            "A log is written by tax seal alone. `tax reset --hard` returns "
+            "to the seal; or delete a file no seal lists by hand."
+        )
+        return 1
+    if status.unclassified:
+        print("Unclassified changes:")
+        for event in status.unclassified:
+            print(f"  {describe_change(event)}")
+    else:
+        print("Nothing to classify.")
+    for vault_event in status.vault_events:
+        print(f"Vault: {describe_vault_event(vault_event)}")
+    return 0
 
 
 async def _findings(root: Path, name: str) -> list[Finding]:
@@ -114,7 +203,7 @@ async def _run(args: argparse.Namespace) -> int:
             print(f"Created the business directory {args.dir}.")
             print(
                 f"Seal {sealed.seal.id} covers {TAX_DIR}/: "
-                f"{proof_words(sealed.proofs)}."
+                f"{describe_proofs(sealed.proofs)}."
             )
             print(
                 f"Fill in {args.dir / TAX_DIR}/master/, then `tax check "
@@ -126,6 +215,8 @@ async def _run(args: argparse.Namespace) -> int:
             print(f"Rebuilt {args.dir / TAX_DIR}/{ENV_DIR}/.")
         case "check":
             return await _check(args.what)
+        case "status":
+            return await _status()
     return 0
 
 

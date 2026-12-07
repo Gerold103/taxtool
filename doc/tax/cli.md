@@ -47,13 +47,20 @@ or the directory was damaged; nothing in it is a record.
 
     tax status
 
-Prints the failure state, if anything under `.tax/logs/` differs from
-the last seal without a staged amendment; otherwise the staged entries
-with their files, the staged removals, amendments and plain files, the
-files staged but changed since, the unclassified changes with the
-vault's kind of change, added, changed, deleted or moved, which says
-whether `add`, `amend` or `rm` classifies it, and the vault's own events
-since the last seal.
+Prints the newest seal with its time and the phase of each of its
+proofs, complete, pending, abandoned or missing, read from the files in
+the proof directories and not verified, since `status` is offline and
+cheap and `tax check` verifies. Then the failure state, if anything
+under `.tax/logs/` differs from the last seal without a staged
+amendment, with the files and the way out, and nothing else; otherwise
+the staged entries with their files, the staged removals, amendments and
+plain files, the files staged but changed since, the unclassified
+changes with the vault's kind of change, added, changed, deleted or
+moved, which says whether `add`, `amend` or `rm` classifies it, and the
+vault's own events since the last seal, a proof completed or an
+authority added. The command fails only in the failure state and when
+the newest seal cannot be read; a broken authority directory shows in
+the proof phases.
 
     tax add document   FILES [--asset ENTRY] [--comment TEXT] [--name NAME]
     tax add invoice    --issued | --received --number N --date D

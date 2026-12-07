@@ -28,6 +28,7 @@ from vault.authorities.config import (
 )
 from vault.authorities.local_hmac import KEY_FILE, generate_hmac_key
 from vault.errors import VaultError
+from vault.manifest import check_relpath
 from vault.removal import remove_tree
 from vault.seal import SealStatus, create_seal
 
@@ -36,6 +37,7 @@ IGNORE_FILE = ".taxignore"
 VAULT_DIR = ".vault"
 ENV_DIR = "env"
 VAR_DIR = "var"
+LOGS_DIR = "logs"
 BIN_DIR = "bin"
 TAX_COMMAND = "tax"
 LOCAL_AUTHORITY = "local"
@@ -60,6 +62,33 @@ def unsealed_tax_paths() -> list[str]:
     """The parts of `.tax/` no seal lists: the scratch space and the env,
     relative to the data root."""
     return [f"{TAX_DIR}/{VAR_DIR}", f"{TAX_DIR}/{ENV_DIR}"]
+
+
+def _read_unsealed_paths(root: Path) -> list[str]:
+    ignore = root / IGNORE_FILE
+    listed: list[str] = []
+    if ignore.is_file():
+        for number, line in enumerate(
+            ignore.read_text("utf-8").splitlines(), 1
+        ):
+            path = line.strip()
+            if not path:
+                continue
+            try:
+                listed.append(check_relpath(path))
+            except VaultError as error:
+                raise TaxError(
+                    f"{IGNORE_FILE} line {number}: {error}"
+                ) from error
+    return [IGNORE_FILE, *listed, *unsealed_tax_paths()]
+
+
+async def unsealed_paths(root: Path) -> list[str]:
+    """Every path a seal of the business directory leaves out: `.taxignore`
+    and the exact relative paths it lists, one per line, and the parts of
+    `.tax/` no seal lists. A line that is not a clean relative path is an
+    error naming the line."""
+    return await asyncio.to_thread(_read_unsealed_paths, root)
 
 
 def _everything_but_tax(root: Path) -> list[str]:
