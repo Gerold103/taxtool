@@ -11,7 +11,8 @@ and nobody re-derives them. `doc/risks.md` holds what they prove.
   the stat cache. The vault receives the data root and its own home
   directory as parameters and knows neither the name `.tax` nor taxes.
 - A seal covers every file under the data root, `.tax/` included, except
-  the object store and the stat cache under `.tax/.vault/`. Earlier
+  the vault's object store, scratch space and stat cache, `.tax/var/`,
+  `.tax/env/`, and `.taxignore` with the paths it lists. Earlier
   seals are ordinary files to the next seal, so a completed proof, an
   abandoned proof or a changed config shows up as a change the next seal
   records. Each seal names the previous seal's root hash, forming one
@@ -69,13 +70,15 @@ and nobody re-derives them. `doc/risks.md` holds what they prove.
   directory without verifying it; verification is `check`'s.
 
 ## Phase 1: records and seals
-- `check` with its logs, stage, vault and seal checks, `status` with
-  the stage, `seal`, `reset`, `authority`, and `log`, the walk
-  over the seals with the proof states, the events and the changed paths
-  of each. The log a seal covers is found as the one new file under
-  `.tax/logs/` in the tree diff against the previous seal; tags on a
-  seal record, key-value pairs the application could read back, were
-  considered for this and not needed.
+- `check` with its logs, stage, vault and seal checks; `seal`, which
+  writes the log under `.tax/logs/` by day and seals, with `seal
+  complete` and `seal abandon` over the vault's completion and marker
+  files; `reset`; `authority` over the vault's authority directories;
+  and `log`, the walk over the seals with the proof states, the events
+  and the changed paths of each. The log a seal covers is found as the
+  one new file under `.tax/logs/` in the tree diff against the previous
+  seal; tags on a seal record, key-value pairs the application could read
+  back, were considered for this and not needed.
 - Entries of five kinds, document, invoice, payment, conversion and
   asset, each with files and a comment, payments categorised by the
   names in `.tax/law/`, classified through a stage that `seal` turns into
@@ -84,21 +87,9 @@ and nobody re-derives them. `doc/risks.md` holds what they prove.
   kind, from options or from a parameter file; `amend` of an entry's
   files; `rm` of an entry; and `reset`, `list`, `show`, `export`, and
   `fifo` for the currency lots; see `doc/tax/entries.md` and
-  `doc/tax/cli.md`. The plain-file verbs and `amend log` exist.
-- `src/taxtool/skeleton/`, the image of `.tax/` that `init` copies: the
-  master files with placeholders, the law files, and the blank parameter
-  files in `templates/`.
-- Local HMAC, RFC 3161 and OpenTimestamps authorities; `seal complete`
-  and abandoned-proof markers.
-- The business directory as `doc/tax/layout.md` lays it out: the
-  owner's files in any layout, `.taxignore`, and `.tax/` with
-  `README.md`, `master/`, `logs/` by day and `templates/`. No period
-  directories: periods are date ranges over the logs, and the FIFO
-  ledger is replayed from them.
-- `.taxignore` at the data root, one relative path per line, created
-  empty by `init`. The file and the paths it names are left out of seals;
-  listing a path is the same as keeping the file outside the business
-  directory. Exact paths only; no globs until someone needs them.
+  `doc/tax/cli.md`. The plain-file verbs and `amend log` exist. No
+  period directories: periods are date ranges over the logs, and the
+  FIFO ledger is replayed from them.
 
 ## Phase 2: hand-over and housekeeping
 - `export csv` in the consultant's two-table layout; `export euer`;
