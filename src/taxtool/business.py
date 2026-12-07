@@ -58,6 +58,10 @@ def env_dir(root: Path) -> Path:
     return root / TAX_DIR / ENV_DIR
 
 
+def var_dir(root: Path) -> Path:
+    return root / TAX_DIR / VAR_DIR
+
+
 def unsealed_tax_paths() -> list[str]:
     """The parts of `.tax/` no seal lists: the scratch space and the env,
     relative to the data root."""

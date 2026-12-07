@@ -1,0 +1,239 @@
+from pathlib import Path
+
+import pytest
+
+from support.business import seal_everything
+from support.seals import LATER, NOW
+from taxtool.business import init_business_dir
+from taxtool.classify import (
+    stage_added_files,
+    stage_amended_files,
+    stage_amended_log,
+    stage_deleted_files,
+)
+from taxtool.errors import TaxError
+from taxtool.stage import FileChange, StagedFile, StagedLog, load_stage
+from taxtool.status import read_status
+from vault.events import FileChanged, FileDeleted
+from vault.hashing import digest_bytes
+
+CONTRACT = "docs/contract.pdf"
+LOG = ".tax/logs/2026/12/05/log_000001.yaml"
+LOG_TEXT = "- type: file-added\n  path: notes.txt\n"
+
+
+@pytest.fixture
+async def business(tmp_path: Path) -> Path:
+    """A business directory sealed over one owner's file and one log."""
+    root = tmp_path / "biz"
+    (root / "docs").mkdir(parents=True)
+    (root / CONTRACT).write_bytes(b"%PDF-1.7\n")
+    await init_business_dir(root, NOW)
+    (root / LOG).parent.mkdir(parents=True)
+    (root / LOG).write_text(LOG_TEXT)
+    await seal_everything(root, LATER)
+    return root
+
+
+async def test_add_file_stages_an_added_file_with_its_digest(
+    business: Path,
+) -> None:
+    (business / "notes.txt").write_text("remember\n")
+    staged = await stage_added_files(business, ["notes.txt"], "my notes")
+    assert staged == [
+        StagedFile(
+            "notes.txt",
+            FileChange.ADDED,
+            digest_bytes(b"remember\n"),
+            comment="my notes",
+        )
+    ]
+    status = await read_status(business)
+    assert status.stage.items == tuple(staged)
+    assert status.unclassified == []
+    assert status.stale == []
+
+
+async def test_add_file_stages_a_moved_file_by_its_new_path(
+    business: Path,
+) -> None:
+    (business / CONTRACT).rename(business / "docs" / "lease.pdf")
+    [staged] = await stage_added_files(business, ["docs/lease.pdf"], None)
+    assert staged == StagedFile(
+        "docs/lease.pdf",
+        FileChange.MOVED,
+        digest_bytes(b"%PDF-1.7\n"),
+        from_path=CONTRACT,
+    )
+    status = await read_status(business)
+    assert status.unclassified == []
+    with pytest.raises(TaxError, match="already staged"):
+        await stage_added_files(business, [CONTRACT], None)
+
+
+@pytest.mark.parametrize(
+    ("prepare", "problem"),
+    [
+        ("edit", "is changed since seal 2: tax amend file"),
+        ("delete", "is deleted since seal 2: tax rm file"),
+        ("nothing", "is not a change since seal 2"),
+    ],
+)
+async def test_add_file_refuses_what_is_not_added(
+    business: Path, prepare: str, problem: str
+) -> None:
+    if prepare == "edit":
+        (business / CONTRACT).write_bytes(b"%PDF-1.7\nedited\n")
+    elif prepare == "delete":
+        (business / CONTRACT).unlink()
+    with pytest.raises(TaxError, match=f"{CONTRACT} {problem}"):
+        await stage_added_files(business, [CONTRACT], None)
+    assert (await load_stage(business)).is_empty()
+
+
+async def test_a_call_stages_everything_or_nothing(business: Path) -> None:
+    (business / "a.txt").write_text("a")
+    with pytest.raises(TaxError, match="b.txt is not a change"):
+        await stage_added_files(business, ["a.txt", "b.txt"], None)
+    assert (await load_stage(business)).is_empty()
+    with pytest.raises(TaxError, match="a.txt is given twice"):
+        await stage_added_files(business, ["a.txt", "a.txt"], None)
+    await stage_added_files(business, ["a.txt"], None)
+    with pytest.raises(TaxError, match="a.txt is already staged"):
+        await stage_added_files(business, ["a.txt"], None)
+
+
+async def test_rm_file_stages_a_deleted_file(business: Path) -> None:
+    (business / CONTRACT).unlink()
+    [staged] = await stage_deleted_files(business, [CONTRACT], "expired")
+    assert staged == StagedFile(
+        CONTRACT, FileChange.DELETED, None, why="expired"
+    )
+    assert (await read_status(business)).unclassified == []
+
+
+async def test_rm_file_needs_a_deleted_file_and_a_reason(
+    business: Path,
+) -> None:
+    with pytest.raises(TaxError, match="a reason is needed"):
+        await stage_deleted_files(business, [CONTRACT], " ")
+    with pytest.raises(TaxError, match=f"{CONTRACT} is not a change"):
+        await stage_deleted_files(business, [CONTRACT], "gone")
+    (business / "new.txt").write_text("x")
+    with pytest.raises(
+        TaxError, match="new.txt is added since seal 2: tax add"
+    ):
+        await stage_deleted_files(business, ["new.txt"], "gone")
+
+
+async def test_amend_file_stages_a_changed_file(business: Path) -> None:
+    (business / CONTRACT).write_bytes(b"%PDF-1.7\nsigned\n")
+    [staged] = await stage_amended_files(business, [CONTRACT], "signed copy")
+    assert staged == StagedFile(
+        CONTRACT,
+        FileChange.AMENDED,
+        digest_bytes(b"%PDF-1.7\nsigned\n"),
+        why="signed copy",
+    )
+    assert (await read_status(business)).unclassified == []
+
+
+async def test_amend_file_refuses_an_unchanged_file_and_a_log(
+    business: Path,
+) -> None:
+    with pytest.raises(TaxError, match=f"{CONTRACT} is not a change"):
+        await stage_amended_files(business, [CONTRACT], "why")
+    (business / LOG).write_text(LOG_TEXT + "# fixed\n")
+    with pytest.raises(TaxError, match=f"{LOG} is a log: tax amend log"):
+        await stage_amended_files(business, [LOG], "why")
+
+
+async def test_amend_log_lifts_the_failure_state(business: Path) -> None:
+    (business / LOG).write_text(LOG_TEXT + "# fixed\n")
+    status = await read_status(business)
+    assert status.failure == [FileChanged(LOG)]
+    with pytest.raises(TaxError, match="the failure state stands"):
+        await stage_added_files(business, [CONTRACT], None)
+    staged = await stage_amended_log(business, LOG, "typo in the amount")
+    assert staged == StagedLog(
+        LOG,
+        digest_bytes((LOG_TEXT + "# fixed\n").encode()),
+        "typo in the amount",
+    )
+    status = await read_status(business)
+    assert status.failure == []
+    assert status.stage.items == (staged,)
+
+
+async def test_amend_log_refuses_what_is_not_an_edited_log(
+    business: Path,
+) -> None:
+    with pytest.raises(TaxError, match=f"{LOG} is not a log changed"):
+        await stage_amended_log(business, LOG, "why")
+    planted = ".tax/logs/2026/12/06/log_000001.yaml"
+    (business / planted).parent.mkdir(parents=True)
+    (business / planted).write_text("[]\n")
+    with pytest.raises(TaxError, match="is a log no seal lists"):
+        await stage_amended_log(business, planted, "why")
+    (business / planted).unlink()
+    (business / LOG).unlink()
+    with pytest.raises(TaxError, match="a log is never removed"):
+        await stage_amended_log(business, LOG, "why")
+    with pytest.raises(TaxError, match="a reason is needed"):
+        await stage_amended_log(business, LOG, "")
+
+
+async def test_a_staged_file_changed_since_is_stale(business: Path) -> None:
+    (business / "notes.txt").write_text("v1")
+    (business / "old.txt").write_text("to go")
+    await seal_everything(business, LATER)
+    (business / "old.txt").unlink()
+    (business / "notes.txt").write_text("v2")
+    [amended] = await stage_amended_files(business, ["notes.txt"], "edited")
+    [deleted] = await stage_deleted_files(business, ["old.txt"], "gone")
+    assert (await read_status(business)).stale == []
+    (business / "notes.txt").write_text("v3")
+    (business / "old.txt").write_text("back")
+    status = await read_status(business)
+    assert status.stale == [amended, deleted]
+    assert status.unclassified == []
+
+
+async def test_a_staged_move_undone_is_stale(business: Path) -> None:
+    (business / CONTRACT).rename(business / "docs" / "lease.pdf")
+    [moved] = await stage_added_files(business, ["docs/lease.pdf"], None)
+    (business / "docs" / "lease.pdf").rename(business / CONTRACT)
+    status = await read_status(business)
+    assert status.stale == [moved]
+    assert status.unclassified == []
+    with pytest.raises(TaxError, match="any more; its staged item is stale"):
+        await stage_added_files(business, ["docs/lease.pdf"], None)
+
+
+async def test_a_stale_item_is_replaced_by_staging_again(
+    business: Path,
+) -> None:
+    (business / "notes.txt").write_text("v1")
+    [first] = await stage_added_files(business, ["notes.txt"], "first")
+    (business / "notes.txt").write_text("v2")
+    [second] = await stage_added_files(business, ["notes.txt"], "second")
+    assert second == StagedFile(
+        "notes.txt", FileChange.ADDED, digest_bytes(b"v2"), comment="second"
+    )
+    status = await read_status(business)
+    assert status.stage.items == (second,)
+    assert status.stale == []
+    assert first not in status.stage.items
+
+
+async def test_a_stale_move_edited_since_is_a_deletion_and_an_addition(
+    business: Path,
+) -> None:
+    (business / CONTRACT).rename(business / "docs" / "lease.pdf")
+    await stage_added_files(business, ["docs/lease.pdf"], None)
+    (business / "docs" / "lease.pdf").write_bytes(b"%PDF-1.7\nsigned\n")
+    [added] = await stage_added_files(business, ["docs/lease.pdf"], None)
+    assert added.change is FileChange.ADDED
+    status = await read_status(business)
+    assert status.stage.items == (added,)
+    assert status.unclassified == [FileDeleted(CONTRACT)]

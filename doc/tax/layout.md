@@ -117,6 +117,47 @@ seal` turns the stage into the events of one log file and empties it, and
 `doc/tax/entries.md` describes the loop. No tree ever lists `var/`, and
 deleting it loses the stage and nothing else.
 
+`stage.yaml` is written whole on every change, as `stage.yaml.tmp`
+renamed over it, and is absent when nothing is staged:
+
+    version: 1
+    items:
+    - kind: file
+      path: notes.xlsx
+      change: added
+      sha256: 9f86...
+      size: 1
+      comment: supplier list
+    - kind: file
+      path: Rechnungen/2026/telekom-12.pdf
+      change: moved
+      from: Eingang/scan-0042.pdf
+      sha256: 5e1a...
+      size: 48213
+    - kind: file
+      path: .tax/master/accounts.yaml
+      change: amended
+      sha256: 2c26...
+      size: 611
+      why: new USD account
+    - kind: file
+      path: alt/entwurf.docx
+      change: deleted
+      why: draft superseded by Vertraege/buero-2027.pdf
+    - kind: log
+      path: .tax/logs/2026/12/10/log_000001.yaml
+      sha256: 7d86...
+      size: 1420
+      why: amount of payments/2026/12/10/telekom-11 was 59.59, is 59.95
+
+One list of items, each with its `kind`. A `file` is a plain file with
+the vault's kind of change, `added`, `moved`, `amended` or `deleted`,
+the file's SHA-256 and size at staging except for a deleted one, a
+move's old path under `from`, and the owner's `comment` on an added or
+moved file or `why` for an amended or deleted one. A `log` is a log
+edited in place, with its digest at staging and the reason. Entries,
+their removals and their amendments are further kinds in the same list.
+
 `env/` is this machine's way to the tool: `bin/tax` is a link to the
 `tax` command of the checkout that created the business directory, and
 `activate`, sourced in a shell, puts `bin/` on its PATH until

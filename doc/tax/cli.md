@@ -2,8 +2,10 @@
 
 `tax` is run from anywhere inside a business directory, the way `git` is
 run from anywhere inside a repository, and finds the data root by the
-`.tax/` directory. Every command prints what it did or found; errors name
-the file or entry concerned and what was expected. The terms used here
+`.tax/` directory. A PATH given to a command is relative to the current
+directory, as to git, and is recorded relative to the data root. Every
+command prints what it did or found; errors name the file or entry
+concerned and what was expected. The terms used here
 are defined in `doc/tax/layout.md`, `doc/tax/master.md`, `doc/tax/law.md`
 and `doc/tax/entries.md`; the vault's side in `doc/vault/layout.md`.
 

@@ -1,15 +1,14 @@
 import shutil
-from datetime import datetime
 from pathlib import Path
 
 import pytest
 
+from support.business import seal_everything
 from support.seals import LATER, NOW
 from taxtool.business import init_business_dir, unsealed_paths, vault_home
 from taxtool.errors import TaxError
 from taxtool.status import BusinessStatus, paths_of, read_status
 from vault.authorities import ProofPhase
-from vault.authorities.config import collect_authorities
 from vault.authorities.local_hmac import TOKEN_FILE
 from vault.events import (
     AuthorityChanged,
@@ -19,7 +18,7 @@ from vault.events import (
     FileMoved,
     ProofAbandoned,
 )
-from vault.seal import Failed, abandon_proof, create_seal, proof_dir
+from vault.seal import Failed, abandon_proof, proof_dir
 
 CONTRACT = "docs/contract.pdf"
 PLANTED_LOG = ".tax/logs/2026/12/05/log_000001.yaml"
@@ -35,22 +34,12 @@ async def business(tmp_path: Path) -> Path:
     return root
 
 
-async def seal_everything(root: Path, now: datetime) -> int:
-    """A seal over the whole directory with its configured authorities;
-    the seal's id."""
-    configured = await collect_authorities(vault_home(root))
-    status = await create_seal(
-        root,
-        vault_home(root),
-        [c.authority for c in configured],
-        now,
-        await unsealed_paths(root),
-    )
-    return status.seal.id
-
-
 def clean(status: BusinessStatus) -> bool:
-    return not (status.failure or status.unclassified or status.vault_events)
+    return (
+        status.stage.is_empty()
+        and not status.stale
+        and not (status.failure or status.unclassified or status.vault_events)
+    )
 
 
 async def test_after_init_the_owners_files_are_unclassified(

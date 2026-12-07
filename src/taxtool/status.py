@@ -1,7 +1,9 @@
 """What `tax status` shows: the newest seal with the phase of each of its
-proofs, and what changed since it, sorted into the owner's changes, which
-need classifying, the failure state, a change under `.tax/logs/` that no
-seal made, and the vault's own events, which need nothing.
+proofs, and what changed since it, sorted into the staged changes, the
+owner's changes still to classify, the staged files that changed again
+since, the failure state, a change under `.tax/logs/` that no seal made
+and no staged amendment explains, and the vault's own events, which need
+nothing.
 
 Everything here is offline and verifies nothing: the proof phases come
 from the names of the files in the proof directories, and the changes
@@ -17,10 +19,12 @@ from pathlib import Path
 
 from taxtool.business import LOGS_DIR, TAX_DIR, unsealed_paths, vault_home
 from taxtool.errors import TaxError
+from taxtool.stage import Stage, StagedItem, load_stage
 from vault.authorities import ProofPhase
 from vault.authorities.config import collect_authorities
 from vault.errors import VaultError
 from vault.events import Event, FileAdded, FileChanged, FileDeleted, FileMoved
+from vault.hashing import Digest, digest_file
 from vault.seal import (
     Abandoned,
     Failed,
@@ -35,14 +39,21 @@ type FileEvent = FileAdded | FileChanged | FileDeleted | FileMoved
 
 @dataclass(frozen=True)
 class BusinessStatus:
-    """The newest seal, the phase of each of its proofs, the changes under
-    `.tax/logs/` that mean the failure state, the owner's changes still to
-    classify, and the vault's own events since the seal."""
+    """The newest seal, the phase of each of its proofs, the stage, and
+    the vault's report of what changed since the seal: `all_changes` is
+    every change to a file, staged or not, and the source of the groups
+    that follow: `failure`, the unstaged ones under `.tax/logs/`;
+    `unclassified`, the unstaged ones elsewhere; `stale`, the staged items
+    whose files changed since staging. `vault_events` are the vault's own
+    and need nothing."""
 
     newest: Seal
     proofs: Mapping[str, ProofPhase | Abandoned | Failed]
+    stage: Stage
+    all_changes: list[FileEvent]
     failure: list[FileEvent]
     unclassified: list[FileEvent]
+    stale: list[StagedItem]
     vault_events: list[Event]
 
 
@@ -75,6 +86,25 @@ async def _proof_phases(
     return await read_proof_phases(newest, named)
 
 
+async def _digest_matches(file: Path, digest: Digest | None) -> bool:
+    if digest is None:
+        return not file.exists()
+    return file.is_file() and await digest_file(file) == digest
+
+
+async def _stale_items(root: Path, stage: Stage) -> list[StagedItem]:
+    """Staged items whose files are not as the item expects them: bytes
+    that differ from the digest at staging, a file that is gone, or one
+    that is back where the item says none is."""
+    stale: list[StagedItem] = []
+    for item in stage.items:
+        for path, digest in item.expected().items():
+            if not await _digest_matches(root / path, digest):
+                stale.append(item)
+                break
+    return stale
+
+
 async def read_status(root: Path) -> BusinessStatus:
     """The status of the business directory. Raises when there is no seal,
     since `tax init` makes the first one, or when the newest seal or its
@@ -88,18 +118,26 @@ async def read_status(root: Path) -> BusinessStatus:
             f"{root} has no seal: tax init makes the first one, so the vault "
             f"under {home} is damaged"
         )
+    stage = await load_stage(root)
+    staged_paths = stage.paths()
+    all_changes: list[FileEvent] = []
     failure: list[FileEvent] = []
     unclassified: list[FileEvent] = []
     vault_events: list[Event] = []
     for event in events:
         if isinstance(event, FileAdded | FileChanged | FileDeleted | FileMoved):
-            (failure if _under_logs(event) else unclassified).append(event)
+            all_changes.append(event)
+            if staged_paths.isdisjoint(paths_of(event)):
+                (failure if _under_logs(event) else unclassified).append(event)
         else:
             vault_events.append(event)
     return BusinessStatus(
         newest,
         await _proof_phases(home, newest),
+        stage,
+        all_changes,
         failure,
         unclassified,
+        await _stale_items(root, stage),
         vault_events,
     )

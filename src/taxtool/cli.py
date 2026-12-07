@@ -1,7 +1,7 @@
 import argparse
 import asyncio
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +16,12 @@ from taxtool.business import (
     init_env,
 )
 from taxtool.check import Finding
+from taxtool.classify import (
+    stage_added_files,
+    stage_amended_files,
+    stage_amended_log,
+    stage_deleted_files,
+)
 from taxtool.errors import TaxError
 from taxtool.law import check_law
 from taxtool.master import check_master
@@ -84,7 +90,52 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser(
         "status", help="what changed since the last seal and what it needs"
     )
+    add = commands.add_parser("add", help="stage something added")
+    add_kinds = add.add_subparsers(dest="kind", metavar="KIND", required=True)
+    add_file = add_kinds.add_parser(
+        "file", help="a plain file the vault reports as added or moved"
+    )
+    add_file.add_argument("paths", nargs="+", type=Path, metavar="PATH")
+    add_file.add_argument("--comment", metavar="TEXT")
+    rm = commands.add_parser("rm", help="stage a removal")
+    rm_kinds = rm.add_subparsers(dest="kind", metavar="KIND", required=True)
+    rm_file = rm_kinds.add_parser(
+        "file", help="a plain file the vault reports as deleted"
+    )
+    rm_file.add_argument("paths", nargs="+", type=Path, metavar="PATH")
+    rm_file.add_argument("--why", required=True, metavar="TEXT")
+    amend = commands.add_parser(
+        "amend", help="stage a change to what an earlier seal fixed"
+    )
+    amend_kinds = amend.add_subparsers(
+        dest="kind", metavar="KIND", required=True
+    )
+    amend_file = amend_kinds.add_parser(
+        "file", help="a plain file the vault reports as changed"
+    )
+    amend_file.add_argument("paths", nargs="+", type=Path, metavar="PATH")
+    amend_file.add_argument("--why", required=True, metavar="TEXT")
+    amend_log = amend_kinds.add_parser(
+        "log", help=f"a log under {TAX_DIR}/{LOGS_DIR}/ edited in place"
+    )
+    amend_log.add_argument("log", type=Path, metavar="LOG")
+    amend_log.add_argument("--why", required=True, metavar="TEXT")
     return parser
+
+
+def relative_paths(root: Path, given: Sequence[Path]) -> list[str]:
+    """The paths the owner gave, relative to the current directory as to
+    git, as the data root sees them."""
+    paths = []
+    for path in given:
+        full = (Path.cwd() / path).resolve()
+        try:
+            paths.append(full.relative_to(root.resolve()).as_posix())
+        except ValueError:
+            raise TaxError(
+                f"{path} is outside the business directory {root}"
+            ) from None
+    return paths
 
 
 def describe_proofs(proofs: Mapping[str, ProofStatus | ProofPhase]) -> str:
@@ -161,6 +212,15 @@ async def _status() -> int:
             "to the seal; or delete a file no seal lists by hand."
         )
         return 1
+    fresh = [item for item in status.stage.items if item not in status.stale]
+    if fresh:
+        print("Staged:")
+        for item in fresh:
+            print(f"  {item}")
+    if status.stale:
+        print("Staged but changed since; stage again, or tax reset:")
+        for stale in status.stale:
+            print(f"  {stale}")
     if status.unclassified:
         print("Unclassified changes:")
         for event in status.unclassified:
@@ -170,6 +230,27 @@ async def _status() -> int:
     for vault_event in status.vault_events:
         print(f"Vault: {describe_vault_event(vault_event)}")
     return 0
+
+
+async def _classify(args: argparse.Namespace) -> None:
+    root = find_business_dir(Path.cwd())
+    match args.command, args.kind:
+        case "add", "file":
+            paths = relative_paths(root, args.paths)
+            for staged in await stage_added_files(root, paths, args.comment):
+                print(f"Staged {staged}")
+        case "rm", "file":
+            paths = relative_paths(root, args.paths)
+            for staged in await stage_deleted_files(root, paths, args.why):
+                print(f"Staged {staged}")
+        case "amend", "file":
+            paths = relative_paths(root, args.paths)
+            for staged in await stage_amended_files(root, paths, args.why):
+                print(f"Staged {staged}")
+        case "amend", "log":
+            [path] = relative_paths(root, [args.log])
+            log = await stage_amended_log(root, path, args.why)
+            print(f"Staged {log}")
 
 
 async def _findings(root: Path, name: str) -> list[Finding]:
@@ -217,6 +298,8 @@ async def _run(args: argparse.Namespace) -> int:
             return await _check(args.what)
         case "status":
             return await _status()
+        case "add" | "rm" | "amend":
+            await _classify(args)
     return 0
 
 

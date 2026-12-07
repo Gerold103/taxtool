@@ -167,6 +167,66 @@ async def test_status_reports_the_failure_state_and_fails(
     assert len(lines) == 4
 
 
+async def test_the_plain_file_verbs_stage_from_a_subdirectory(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "biz"
+    (root / "docs").mkdir(parents=True)
+    (root / "docs" / "a.pdf").write_bytes(b"a")
+    (root / "docs" / "b.pdf").write_bytes(b"b")
+    assert await main(["init", str(root)]) == 0
+    monkeypatch.chdir(root / "docs")
+    capsys.readouterr()
+    assert await main(["add", "file", "a.pdf", "--comment", "offer"]) == 0
+    assert capsys.readouterr().out == "Staged added    docs/a.pdf  (offer)\n"
+    assert await main(["rm", "file", "b.pdf", "--why", "gone"]) == 1
+    assert "docs/b.pdf is added since seal 1: tax add file" in (
+        capsys.readouterr().err
+    )
+    assert await main(["add", "file", "../.tax/master/business.yaml"]) == 1
+    assert "is not a change since seal 1" in capsys.readouterr().err
+    assert await main(["add", "file", "../../elsewhere.txt"]) == 1
+    assert "is outside the business directory" in capsys.readouterr().err
+    assert await main(["status"]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "Staged:",
+        "  added    docs/a.pdf  (offer)",
+        "Unclassified changes:",
+        "  added    docs/b.pdf  (tax add)",
+    ]
+
+
+async def test_status_shows_stale_staged_files(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "biz"
+    root.mkdir()
+    (root / "notes.txt").write_text("v1")
+    assert await main(["init", str(root)]) == 0
+    monkeypatch.chdir(root)
+    assert await main(["add", "file", "notes.txt"]) == 0
+    (root / "notes.txt").write_text("v2")
+    capsys.readouterr()
+    assert await main(["status"]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "Staged but changed since; stage again, or tax reset:",
+        "  added    notes.txt",
+        "Nothing to classify.",
+    ]
+    assert await main(["add", "file", "notes.txt"]) == 0
+    assert capsys.readouterr().out == "Staged added    notes.txt\n"
+    assert await main(["status"]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "Staged:",
+        "  added    notes.txt",
+        "Nothing to classify.",
+    ]
+
+
 async def test_version_prints_and_exits(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

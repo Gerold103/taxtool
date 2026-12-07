@@ -81,11 +81,10 @@ and nobody re-derives them. `doc/risks.md` holds what they prove.
   names in `.tax/law/`, classified through a stage that `seal` turns into
   the events of one log file per seal, every change classified before it
   is sealed by the verb the kind of change calls for: `add` of each
-  kind, from options or from a parameter file, and `add file` for an
-  added file; `amend` of an entry's files, of a log in place or of a
-  plain file for a changed one; `rm` of an entry or of a plain file for a
-  deleted one; and `reset`, `list`, `show`, `export`, and `fifo` for the
-  currency lots; see `doc/tax/entries.md` and `doc/tax/cli.md`.
+  kind, from options or from a parameter file; `amend` of an entry's
+  files; `rm` of an entry; and `reset`, `list`, `show`, `export`, and
+  `fifo` for the currency lots; see `doc/tax/entries.md` and
+  `doc/tax/cli.md`. The plain-file verbs and `amend log` exist.
 - `src/taxtool/skeleton/`, the image of `.tax/` that `init` copies: the
   master files with placeholders, the law files, and the blank parameter
   files in `templates/`.
