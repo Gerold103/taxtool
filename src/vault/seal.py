@@ -38,7 +38,7 @@ from vault.authorities import (
     Authority,
     Complete,
     Pending,
-    ProofState,
+    ProofPhase,
     check_time,
 )
 from vault.errors import VaultError
@@ -415,33 +415,33 @@ async def _complete_proofs_of_seal(
     return SealStatus(seal, proofs)
 
 
-def _read_proof_states(
+def _read_proof_phases(
     seal: Seal, named_authorities: Mapping[str, Authority]
-) -> dict[str, ProofState | Abandoned | Failed]:
-    states: dict[str, ProofState | Abandoned | Failed] = {}
+) -> dict[str, ProofPhase | Abandoned | Failed]:
+    phases: dict[str, ProofPhase | Abandoned | Failed] = {}
     for name in seal.record.authorities:
         directory = proof_dir(seal, name)
         marker = read_abandoned_marker(directory)
         if marker is not None:
-            states[name] = marker
+            phases[name] = marker
             continue
         authority = named_authorities.get(name)
         if authority is None:
-            states[name] = Failed(f"authority {name!r} is not configured")
+            phases[name] = Failed(f"authority {name!r} is not configured")
             continue
-        state = authority.proof_state(directory)
-        states[name] = Failed("no proof") if state is None else state
-    return states
+        phase = authority.proof_phase(directory)
+        phases[name] = Failed("no proof") if phase is None else phase
+    return phases
 
 
-async def read_proof_states(
+async def read_proof_phases(
     seal: Seal, named_authorities: Mapping[str, Authority]
-) -> dict[str, ProofState | Abandoned | Failed]:
+) -> dict[str, ProofPhase | Abandoned | Failed]:
     """What the proof directories of the seal say, per authority asked,
     from file names alone: complete, pending, abandoned, or failed for
     a proof that is not there or an authority that is not configured.
     Nothing is verified; `verify_proofs` does that."""
-    return await asyncio.to_thread(_read_proof_states, seal, named_authorities)
+    return await asyncio.to_thread(_read_proof_phases, seal, named_authorities)
 
 
 async def complete_proofs(

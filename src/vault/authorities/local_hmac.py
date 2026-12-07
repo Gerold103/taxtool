@@ -18,7 +18,7 @@ import yaml
 
 from vault.authorities import (
     Complete,
-    ProofState,
+    ProofPhase,
     check_root_hash,
     check_time,
     required_file,
@@ -129,7 +129,7 @@ class LocalHmacAuthority:
     async def verify(self, root: str, proof_dir: Path) -> Complete:
         return await asyncio.to_thread(self._verify, root, proof_dir)
 
-    def proof_state(self, proof_dir: Path) -> ProofState | None:
+    def proof_phase(self, proof_dir: Path) -> ProofPhase | None:
         if (proof_dir / TOKEN_FILE).is_file():
-            return ProofState.COMPLETE
+            return ProofPhase.COMPLETE
         return None

@@ -24,9 +24,9 @@ from vault.errors import VaultError
 from vault.hashing import is_sha256_hex
 
 
-class ProofState(StrEnum):
-    """What the files of a proof directory say about the proof, read
-    without verifying anything."""
+class ProofPhase(StrEnum):
+    """Where a proof stands by the names of the files in its directory,
+    pending or complete, read without verifying anything."""
 
     COMPLETE = "complete"
     PENDING = "pending"
@@ -72,7 +72,7 @@ class Authority(Protocol):
         """Check the proof in `proof_dir` for `root`, offline. Raise
         VaultError saying what is wrong if it does not hold."""
 
-    def proof_state(self, proof_dir: Path) -> ProofState | None:
+    def proof_phase(self, proof_dir: Path) -> ProofPhase | None:
         """What the file names in `proof_dir` say: a complete or a pending
         proof, or None when there is none. Nothing is read or checked."""
 

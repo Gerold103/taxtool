@@ -8,7 +8,7 @@ import yaml
 from vault.authorities import (
     Authority,
     Complete,
-    ProofState,
+    ProofPhase,
     check_root_hash,
     check_time,
 )
@@ -175,11 +175,11 @@ def test_check_helpers() -> None:
     assert check_time(NOW.astimezone(timezone(timedelta(hours=5)))) == NOW
 
 
-async def test_proof_state_is_read_from_the_file_name(
+async def test_proof_phase_is_read_from_the_file_name(
     authority: LocalHmacAuthority, proof_dir: Path
 ) -> None:
-    assert authority.proof_state(proof_dir) is None
+    assert authority.proof_phase(proof_dir) is None
     await authority.stamp(ROOT, NOW, proof_dir)
-    assert authority.proof_state(proof_dir) is ProofState.COMPLETE
+    assert authority.proof_phase(proof_dir) is ProofPhase.COMPLETE
     rewrite_token(proof_dir, mac="0" * 64)
-    assert authority.proof_state(proof_dir) is ProofState.COMPLETE
+    assert authority.proof_phase(proof_dir) is ProofPhase.COMPLETE
