@@ -17,6 +17,8 @@ from taxtool.business import (
 )
 from taxtool.check import Finding
 from taxtool.classify import (
+    reset_everything,
+    reset_paths,
     stage_added_files,
     stage_amended_files,
     stage_amended_log,
@@ -120,6 +122,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     amend_log.add_argument("log", type=Path, metavar="LOG")
     amend_log.add_argument("--why", required=True, metavar="TEXT")
+    reset = commands.add_parser(
+        "reset", help="take classifications off the stage; files stay"
+    )
+    reset.add_argument("paths", nargs="*", type=Path, metavar="PATH")
     return parser
 
 
@@ -253,6 +259,22 @@ async def _classify(args: argparse.Namespace) -> None:
             print(f"Staged {log}")
 
 
+async def _reset(given: Sequence[Path]) -> None:
+    root = find_business_dir(Path.cwd())
+    if given:
+        dropped = await reset_paths(root, relative_paths(root, given))
+    else:
+        everything = await reset_everything(root)
+        if everything is None:
+            print("Dropped the damaged stage.")
+            return
+        dropped = everything
+    for item in dropped:
+        print(f"Dropped {item}")
+    if not dropped:
+        print("Nothing was staged for that.")
+
+
 async def _findings(root: Path, name: str) -> list[Finding]:
     match name:
         case "master":
@@ -300,6 +322,8 @@ async def _run(args: argparse.Namespace) -> int:
             return await _status()
         case "add" | "rm" | "amend":
             await _classify(args)
+        case "reset":
+            await _reset(args.paths)
     return 0
 
 

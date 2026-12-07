@@ -73,7 +73,8 @@ and nobody re-derives them. `doc/risks.md` holds what they prove.
 - `check` with its logs, stage, vault and seal checks; `seal`, which
   writes the log under `.tax/logs/` by day and seals, with `seal
   complete` and `seal abandon` over the vault's completion and marker
-  files; `reset`; `authority` over the vault's authority directories;
+  files; `reset --hard`; `authority` over the vault's authority
+  directories;
   and `log`, the walk over the seals with the proof states, the events
   and the changed paths of each. The log a seal covers is found as the
   one new file under `.tax/logs/` in the tree diff against the previous
@@ -85,9 +86,9 @@ and nobody re-derives them. `doc/risks.md` holds what they prove.
   the events of one log file per seal, every change classified before it
   is sealed by the verb the kind of change calls for: `add` of each
   kind, from options or from a parameter file; `amend` of an entry's
-  files; `rm` of an entry; and `reset`, `list`, `show`, `export`, and
-  `fifo` for the currency lots; see `doc/tax/entries.md` and
-  `doc/tax/cli.md`. The plain-file verbs and `amend log` exist. No
+  files; `rm` of an entry; and `list`, `show`, `export`, and `fifo` for
+  the currency lots; see `doc/tax/entries.md` and `doc/tax/cli.md`. The
+  plain-file verbs, `amend log` and `reset` exist. No
   period directories: periods are date ranges over the logs, and the
   FIFO ledger is replayed from them.
 

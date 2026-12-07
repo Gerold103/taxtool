@@ -1,5 +1,6 @@
 """Classifying the changes since the last seal: the verbs that put a
-plain file or a log edit on the stage.
+plain file or a log edit on the stage, and `reset`, which takes items
+off it.
 
 Each verb reads the status, looks up the vault's kind of change for the
 path and refuses every other kind with the verb that fits, so that what
@@ -8,10 +9,11 @@ that a change after staging is noticed. All paths of one call are checked
 before any is staged, so a call stages everything or nothing.
 """
 
+import asyncio
 from collections.abc import Sequence
 from pathlib import Path
 
-from taxtool.business import LOGS_DIR, TAX_DIR
+from taxtool.business import LOGS_DIR, TAX_DIR, var_dir
 from taxtool.errors import TaxError
 from taxtool.stage import (
     FileChange,
@@ -19,11 +21,14 @@ from taxtool.stage import (
     StagedFile,
     StagedItem,
     StagedLog,
+    load_stage,
     save_stage,
+    stage_file,
 )
 from taxtool.status import BusinessStatus, FileEvent, paths_of, read_status
 from vault.events import FileAdded, FileChanged, FileDeleted, FileMoved
 from vault.hashing import digest_file
+from vault.removal import remove_file
 
 
 def _changes_by_path(events: Sequence[FileEvent]) -> dict[str, FileEvent]:
@@ -214,3 +219,33 @@ async def stage_amended_log(root: Path, path: str, why: str) -> StagedLog:
     staged = StagedLog(path, await digest_file(root / path), why)
     await _stage_more(root, status, [staged], replaced)
     return staged
+
+
+async def reset_paths(root: Path, paths: Sequence[str]) -> list[StagedItem]:
+    """`tax reset PATH...`: take the items for these paths off the stage,
+    a move by either of its paths; the items taken off. A path that is
+    not staged has nothing to take off and is passed over, as git does."""
+    stage = await load_stage(root)
+    by_path = {p: item for item in stage.items for p in item.paths()}
+    dropped: list[StagedItem] = []
+    for path in paths:
+        item = by_path.get(path)
+        if item is not None and item not in dropped:
+            dropped.append(item)
+    kept = tuple(item for item in stage.items if item not in dropped)
+    await save_stage(root, Stage(kept))
+    return dropped
+
+
+async def reset_everything(root: Path) -> list[StagedItem] | None:
+    """`tax reset` without paths: remove the stage file, whatever it holds;
+    the items taken off, or None when the file was damaged and they could
+    not be read."""
+    try:
+        stage = await load_stage(root)
+    except TaxError:
+        stage = None
+    file = stage_file(root)
+    if file.is_file():
+        await asyncio.to_thread(remove_file, file, var_dir(root))
+    return None if stage is None else list(stage.items)

@@ -253,3 +253,30 @@ async def test_thread_pool_runs_at_most_two_at_once() -> None:
 
     await asyncio.gather(*(asyncio.to_thread(work) for _ in range(6)))
     assert peak == THREAD_POOL_SIZE
+
+
+async def test_reset_prints_what_it_dropped(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "biz"
+    root.mkdir()
+    (root / "a.txt").write_text("a")
+    (root / "b.txt").write_text("b")
+    assert await main(["init", str(root)]) == 0
+    monkeypatch.chdir(root)
+    assert await main(["add", "file", "a.txt", "b.txt"]) == 0
+    capsys.readouterr()
+    assert await main(["reset", "a.txt", "c.txt"]) == 0
+    assert capsys.readouterr().out == "Dropped added    a.txt\n"
+    assert await main(["reset", "c.txt"]) == 0
+    assert capsys.readouterr().out == "Nothing was staged for that.\n"
+    assert await main(["reset"]) == 0
+    assert capsys.readouterr().out == "Dropped added    b.txt\n"
+    assert await main(["status"]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "Unclassified changes:",
+        "  added    a.txt  (tax add)",
+        "  added    b.txt  (tax add)",
+    ]

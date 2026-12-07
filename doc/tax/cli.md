@@ -159,8 +159,10 @@ written is corrected with `amend log` on the log that holds it.
 
     tax reset [PATH ...]
 
-Removes the staged classification of the given paths, or of everything.
-The files themselves are untouched.
+Removes the staged classification of the given paths, a move by either
+of its paths, or of everything. A path that is not staged is passed
+over, as `git reset` does; without paths the stage file is removed as it
+is, even when it is damaged. The files themselves are untouched.
 
     tax reset --hard
 

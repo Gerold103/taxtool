@@ -6,15 +6,23 @@ from support.business import seal_everything
 from support.seals import LATER, NOW
 from taxtool.business import init_business_dir
 from taxtool.classify import (
+    reset_everything,
+    reset_paths,
     stage_added_files,
     stage_amended_files,
     stage_amended_log,
     stage_deleted_files,
 )
 from taxtool.errors import TaxError
-from taxtool.stage import FileChange, StagedFile, StagedLog, load_stage
+from taxtool.stage import (
+    FileChange,
+    StagedFile,
+    StagedLog,
+    load_stage,
+    stage_file,
+)
 from taxtool.status import read_status
-from vault.events import FileChanged, FileDeleted
+from vault.events import FileAdded, FileChanged, FileDeleted
 from vault.hashing import digest_bytes
 
 CONTRACT = "docs/contract.pdf"
@@ -237,3 +245,34 @@ async def test_a_stale_move_edited_since_is_a_deletion_and_an_addition(
     status = await read_status(business)
     assert status.stage.items == (added,)
     assert status.unclassified == [FileDeleted(CONTRACT)]
+
+
+async def test_reset_takes_the_named_items_off_and_passes_the_rest(
+    business: Path,
+) -> None:
+    (business / "a.txt").write_text("a")
+    (business / CONTRACT).rename(business / "docs" / "lease.pdf")
+    [added] = await stage_added_files(business, ["a.txt"], None)
+    [moved] = await stage_added_files(business, ["docs/lease.pdf"], None)
+    assert await reset_paths(business, [CONTRACT, "nothing.txt"]) == [moved]
+    assert (await load_stage(business)).items == (added,)
+    assert await reset_paths(business, ["nothing.txt"]) == []
+    assert await reset_paths(business, ["a.txt", "a.txt"]) == [added]
+    assert (await load_stage(business)).is_empty()
+    assert not stage_file(business).exists()
+
+
+async def test_reset_without_paths_drops_everything_even_damaged(
+    business: Path,
+) -> None:
+    (business / "a.txt").write_text("a")
+    [added] = await stage_added_files(business, ["a.txt"], None)
+    assert await reset_everything(business) == [added]
+    assert not stage_file(business).exists()
+    assert await reset_everything(business) == []
+    stage_file(business).write_text("version: 1\nitems: broken\n")
+    with pytest.raises(TaxError, match="is damaged"):
+        await read_status(business)
+    assert await reset_everything(business) is None
+    assert not stage_file(business).exists()
+    assert (await read_status(business)).unclassified == [FileAdded("a.txt")]
