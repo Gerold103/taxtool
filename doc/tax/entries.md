@@ -342,10 +342,11 @@ amend`, and each log file is listed as new by exactly one seal. So the
 vault's report of changes since the last seal must show nothing under
 `.tax/logs/` but staged amendments, and anything else it shows there is a
 failure state: a log file not listed by the last seal is a seal that did
-not complete, after a crash or after no authority accepted the root; a
-listed log file that changed without a staged amendment, or disappeared,
-is tampering. `tax status` reports the state before anything else, and
-`tax add`, `tax rm` and `tax seal` refuse while it stands. It is resolved
+not complete, after a crash, since a seal that no authority accepts moves
+its log back to `.tax/var/` itself; a listed log file that changed
+without a staged amendment, or disappeared, is tampering. `tax status`
+reports the state before anything else, and `tax add`, `tax rm` and `tax
+seal` refuse while it stands. It is resolved
 by `tax reset --hard`, which removes the unlisted file and restores the
 listed ones from the store, or by the owner deleting the unlisted file by
 hand, after which the stage, still intact, can be sealed again.

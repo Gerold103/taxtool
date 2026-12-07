@@ -27,7 +27,11 @@ packages.
 `./test.sh` enters the venv and runs `pytest test/ "$@"`. Pass a path or
 `-k name` to narrow. Configuration lives in `[tool.pytest.ini_options]` in
 `pyproject.toml`: `testpaths`, `pythonpath = ["src", "test"]`,
-`asyncio_mode = "auto"`, and `--basetemp=sandbox/var/pytest`.
+`asyncio_mode = "auto"`, `--basetemp=sandbox/var/pytest`, and
+`--import-mode=importlib`, which lets `test/vault/test_seal.py` and
+`test/taxtool/test_seal.py` exist side by side, as mirroring `src/`
+requires; mypy's `explicit_package_bases` does the same for the type
+check.
 
 ## Never mock
 

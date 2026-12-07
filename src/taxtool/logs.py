@@ -1,0 +1,83 @@
+"""The event logs under `.tax/logs/`: one YAML file per seal that records
+events, at `logs/<YYYY>/<MM>/<DD>/log_<NNNNNN>.yaml` for the local day of
+the seal, numbered from 000001 within the day.
+
+A log is written whole, as `.tax/var/log.yaml.tmp` renamed into place,
+and `tax seal` seals right after; a seal that fails moves the file back
+to `.tax/var/`, so that a log no seal lists is left only by a crash. Each
+event is a mapping with `type` and `time` first, then the fields of its
+type; `doc/tax/entries.md` defines them.
+"""
+
+import asyncio
+import os
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from taxtool.business import LOGS_DIR, tax_dir, var_dir
+
+LOG_TEMP_FILE = "log.yaml.tmp"
+NUMBER_WIDTH = 6
+_LOG_NAME = re.compile(r"log_(\d{6})\.yaml")
+
+
+@dataclass(frozen=True)
+class LogEvent:
+    """One event as a log holds it: its type, the local time it was
+    recorded with the offset, and the fields of its type in order."""
+
+    type: str
+    time: str
+    fields: Mapping[str, Any]
+
+    def to_mapping(self) -> dict[str, Any]:
+        return {"type": self.type, "time": self.time, **self.fields}
+
+
+def log_day_dir(root: Path, day: date) -> Path:
+    return tax_dir(root) / LOGS_DIR / f"{day:%Y}" / f"{day:%m}" / f"{day:%d}"
+
+
+def _next_log_path(root: Path, day: date) -> Path:
+    directory = log_day_dir(root, day)
+    highest = 0
+    if directory.is_dir():
+        for entry in directory.iterdir():
+            found = _LOG_NAME.fullmatch(entry.name)
+            if found is not None:
+                highest = max(highest, int(found.group(1)))
+    return directory / f"log_{highest + 1:0{NUMBER_WIDTH}d}.yaml"
+
+
+def _write_log(root: Path, day: date, events: Sequence[LogEvent]) -> Path:
+    data = [event.to_mapping() for event in events]
+    text: str = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+    var = var_dir(root)
+    var.mkdir(parents=True, exist_ok=True)
+    temporary = var / LOG_TEMP_FILE
+    temporary.write_text(text, encoding="utf-8")
+    target = _next_log_path(root, day)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(temporary, target)
+    return target
+
+
+async def write_log(root: Path, day: date, events: Sequence[LogEvent]) -> Path:
+    """Write the events as the next log of the day; the path written."""
+    return await asyncio.to_thread(_write_log, root, day, events)
+
+
+def _withdraw_log(root: Path, path: Path) -> None:
+    os.replace(path, var_dir(root) / LOG_TEMP_FILE)
+
+
+async def withdraw_log(root: Path, path: Path) -> None:
+    """Move a log no seal covers back to `.tax/var/`, where the next seal
+    overwrites it; for a seal that failed after the log was written."""
+    await asyncio.to_thread(_withdraw_log, root, path)

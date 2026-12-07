@@ -280,3 +280,45 @@ async def test_reset_prints_what_it_dropped(
         "  added    a.txt  (tax add)",
         "  added    b.txt  (tax add)",
     ]
+
+
+async def test_seal_commands_print_the_seal_and_its_proofs(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "biz"
+    root.mkdir()
+    (root / "a.txt").write_text("a")
+    assert await main(["init", str(root)]) == 0
+    for file_name, data in FILES.items():
+        write_master(root, file_name, data)
+    monkeypatch.chdir(root)
+    assert await main(["seal"]) == 1
+    assert "unclassified changes: a.txt, .tax/master/accounts.yaml" in (
+        capsys.readouterr().err
+    )
+    assert await main(["add", "file", "a.txt"]) == 0
+    master = [f".tax/master/{name}" for name in FILES]
+    assert await main(["amend", "file", *master, "--why", "filled in"]) == 0
+    capsys.readouterr()
+    assert await main(["seal"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "Seal 2: local complete"
+    assert lines[1].startswith("Wrote .tax/logs/20")
+    assert lines[1].endswith("/log_000001.yaml with 5 events.")
+    assert await main(["seal"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "Seal 3: local complete",
+        "No events to record: the stage was empty.",
+    ]
+    assert await main(["seal", "abandon", "1", "local", "--why", "test"]) == 0
+    assert capsys.readouterr().out == (
+        "Abandoned the proof of seal 1 by local: test\n"
+    )
+    assert await main(["seal", "complete"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "Seal 1: local abandoned",
+        "Seal 2: local complete",
+        "Seal 3: local complete",
+    ]

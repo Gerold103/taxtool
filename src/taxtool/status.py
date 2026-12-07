@@ -75,6 +75,18 @@ def _under_logs(event: FileEvent) -> bool:
     return any(path.startswith(prefix) for path in paths_of(event))
 
 
+def refuse_failure_state(status: BusinessStatus) -> None:
+    """Raise while the failure state stands; `add`, `rm`, `amend file`
+    and `seal` do nothing in it."""
+    if status.failure:
+        listed = ", ".join(p for e in status.failure for p in paths_of(e))
+        raise TaxError(
+            f"the failure state stands: {TAX_DIR}/{LOGS_DIR}/ differs from "
+            f"seal {status.newest.id} at {listed}; tax status says how to "
+            "resolve it"
+        )
+
+
 async def _proof_phases(
     home: Path, newest: Seal
 ) -> Mapping[str, ProofPhase | Abandoned | Failed]:

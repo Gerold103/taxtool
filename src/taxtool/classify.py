@@ -25,7 +25,13 @@ from taxtool.stage import (
     save_stage,
     stage_file,
 )
-from taxtool.status import BusinessStatus, FileEvent, paths_of, read_status
+from taxtool.status import (
+    BusinessStatus,
+    FileEvent,
+    paths_of,
+    read_status,
+    refuse_failure_state,
+)
 from vault.events import FileAdded, FileChanged, FileDeleted, FileMoved
 from vault.hashing import digest_file
 from vault.removal import remove_file
@@ -37,16 +43,6 @@ def _changes_by_path(events: Sequence[FileEvent]) -> dict[str, FileEvent]:
         for path in paths_of(event):
             by_path[path] = event
     return by_path
-
-
-def _refuse_failure_state(status: BusinessStatus) -> None:
-    if status.failure:
-        listed = ", ".join(p for e in status.failure for p in paths_of(e))
-        raise TaxError(
-            f"the failure state stands: {TAX_DIR}/{LOGS_DIR}/ differs from "
-            f"seal {status.newest.id} at {listed}; tax status says how to "
-            "resolve it"
-        )
 
 
 def _check_reason(why: str) -> str:
@@ -120,7 +116,7 @@ async def stage_added_files(
     """`tax add file`: plain files the vault reports as added, or as moved
     by their new path."""
     status = await read_status(root)
-    _refuse_failure_state(status)
+    refuse_failure_state(status)
     replaced = _check_paths(status, paths)
     changes = _changes_by_path(status.all_changes)
     staged: list[StagedFile] = []
@@ -153,7 +149,7 @@ async def stage_deleted_files(
     """`tax rm file`: plain files the vault reports as deleted."""
     _check_reason(why)
     status = await read_status(root)
-    _refuse_failure_state(status)
+    refuse_failure_state(status)
     replaced = _check_paths(status, paths)
     changes = _changes_by_path(status.all_changes)
     staged: list[StagedFile] = []
@@ -175,7 +171,7 @@ async def stage_amended_files(
         if path.startswith(f"{TAX_DIR}/{LOGS_DIR}/"):
             raise TaxError(f"{path} is a log: tax amend log")
     status = await read_status(root)
-    _refuse_failure_state(status)
+    refuse_failure_state(status)
     replaced = _check_paths(status, paths)
     changes = _changes_by_path(status.all_changes)
     staged: list[StagedFile] = []

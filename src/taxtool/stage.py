@@ -31,6 +31,7 @@ import yaml
 from taxtool.business import VAR_DIR, tax_dir, var_dir
 from taxtool.check import YamlChecks
 from taxtool.errors import TaxError
+from taxtool.logs import LogEvent
 from vault.errors import VaultError
 from vault.hashing import Digest, is_sha256_hex
 from vault.manifest import check_relpath
@@ -82,6 +83,10 @@ class StagedItem(Protocol):
     def paths(self) -> tuple[str, ...]: ...
 
     def expected(self) -> Mapping[str, Digest | None]: ...
+
+    def events(self, time: str) -> list[LogEvent]:
+        """The events `tax seal` records for the item, at `time`."""
+        ...
 
     def to_mapping(self) -> dict[str, Any]: ...
 
@@ -184,6 +189,19 @@ class StagedFile:
             checks.note(key, f"{change} needs why")
         return cls(path, change, digest, from_path, comment, why)
 
+    def events(self, time: str) -> list[LogEvent]:
+        fields: dict[str, Any] = {}
+        if self.change is FileChange.MOVED:
+            fields["from"] = self.from_path
+            fields["to"] = self.path
+        else:
+            fields["path"] = self.path
+        if self.comment is not None:
+            fields["comment"] = self.comment
+        if self.why is not None:
+            fields["why"] = self.why
+        return [LogEvent(f"file-{self.change}", time, fields)]
+
     def __str__(self) -> str:
         note = self.comment if self.comment is not None else self.why
         tail = f"  ({note})" if note else ""
@@ -227,6 +245,10 @@ class StagedLog:
         if path is None or digest is None or why is None:
             return None
         return cls(path, digest, why)
+
+    def events(self, time: str) -> list[LogEvent]:
+        fields = {"path": self.path, "why": self.why}
+        return [LogEvent("log-amended", time, fields)]
 
     def __str__(self) -> str:
         return f"log      {self.path}  ({self.why})"

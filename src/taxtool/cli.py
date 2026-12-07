@@ -27,6 +27,11 @@ from taxtool.classify import (
 from taxtool.errors import TaxError
 from taxtool.law import check_law
 from taxtool.master import check_master
+from taxtool.seal import (
+    abandon_business_proof,
+    complete_business_proofs,
+    seal_business,
+)
 from taxtool.status import FileEvent, read_status
 from vault.authorities import Complete, Pending, ProofPhase
 from vault.errors import VaultError
@@ -126,6 +131,18 @@ def build_parser() -> argparse.ArgumentParser:
         "reset", help="take classifications off the stage; files stay"
     )
     reset.add_argument("paths", nargs="*", type=Path, metavar="PATH")
+    seal = commands.add_parser(
+        "seal", help="turn the stage into a log and seal everything"
+    )
+    seal_actions = seal.add_subparsers(dest="action", metavar="ACTION")
+    complete = seal_actions.add_parser(
+        "complete", help="ask the authorities to finish pending proofs"
+    )
+    complete.add_argument("seal", nargs="?", type=int, metavar="SEAL")
+    abandon = seal_actions.add_parser("abandon", help="give up one proof")
+    abandon.add_argument("seal", type=int, metavar="SEAL")
+    abandon.add_argument("authority", metavar="AUTHORITY")
+    abandon.add_argument("--why", required=True, metavar="TEXT")
     return parser
 
 
@@ -324,7 +341,38 @@ async def _run(args: argparse.Namespace) -> int:
             await _classify(args)
         case "reset":
             await _reset(args.paths)
+        case "seal":
+            await _seal(args)
     return 0
+
+
+async def _seal(args: argparse.Namespace) -> None:
+    root = find_business_dir(Path.cwd())
+    now = datetime.now(UTC)
+    match args.action:
+        case None:
+            report = await seal_business(root, now)
+            sealed = report.sealed
+            print(f"Seal {sealed.seal.id}: {describe_proofs(sealed.proofs)}")
+            if report.log is None:
+                print("No events to record: the stage was empty.")
+            else:
+                print(
+                    f"Wrote {report.log.relative_to(root)} with "
+                    f"{report.events} events."
+                )
+        case "complete":
+            for status in await complete_business_proofs(root, args.seal):
+                proofs = describe_proofs(status.proofs)
+                print(f"Seal {status.seal.id}: {proofs}")
+        case "abandon":
+            marker = await abandon_business_proof(
+                root, args.seal, args.authority, now, args.why
+            )
+            print(
+                f"Abandoned the proof of seal {args.seal} by {args.authority}: "
+                f"{marker.why}"
+            )
 
 
 async def main(argv: list[str]) -> int:

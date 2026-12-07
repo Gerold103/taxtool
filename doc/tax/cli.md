@@ -229,7 +229,8 @@ tree with every blob, and each of its proofs.
 
 Refuses in the failure state, while any change is unclassified and while
 any staged file has changed since staging. Otherwise turns the stage into
-the events of one new log file, written under `.tax/var/` and renamed
+the events of one new log file, which needs the master files to pass for
+the business's time zone, written under `.tax/var/` and renamed
 into `.tax/logs/`, and asks the vault to seal, which scans, stores the
 bytes of every listed file and the tree objects, writes the record and
 asks every enabled authority. Prints the seal's id and what each

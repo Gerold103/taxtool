@@ -35,10 +35,13 @@ strict = true
 python_version = "3.13"
 mypy_path = "src:test"
 files = ["src", "test"]
+# Test modules mirror src/, so test/vault/test_seal.py and
+# test/taxtool/test_seal.py both exist; this names them by their path.
+explicit_package_bases = true
 
 [tool.pytest.ini_options]
 testpaths = ["test"]
 pythonpath = ["src", "test"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "--basetemp=sandbox/var/pytest"
+addopts = "--basetemp=sandbox/var/pytest --import-mode=importlib"

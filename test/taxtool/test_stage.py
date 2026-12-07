@@ -85,6 +85,22 @@ def test_items_read_as_status_lines() -> None:
     assert str(LOG) == f"log      {LOG.path}  (typo)"
 
 
+def test_items_become_the_events_of_entries_md() -> None:
+    time = "2026-11-30 18:02:11+01:00"
+    events = [e.to_mapping() for item in FULL.items for e in item.events(time)]
+    assert events == [
+        {"type": "file-added", "time": time, "path": "notes.xlsx",
+         "comment": "supplier list"},
+        {"type": "file-moved", "time": time, "from": "in/scan.pdf",
+         "to": "new/scan.pdf"},
+        {"type": "file-amended", "time": time,
+         "path": ".tax/master/accounts.yaml", "why": "new USD account"},
+        {"type": "file-deleted", "time": time, "path": "alt/draft.docx",
+         "why": "old"},
+        {"type": "log-amended", "time": time, "path": LOG.path, "why": "typo"},
+    ]  # fmt: skip
+
+
 FILE_ITEM = f"- kind: file\n  path: a\n  change: added\n  sha256: {A.sha256}\n"
 
 
