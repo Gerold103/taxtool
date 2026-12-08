@@ -54,7 +54,12 @@ from vault.seal import (
     object_store,
 )
 from vault.tree import read_tree
-from vault.verify import Finding, changes_since_newest, verify_history
+from vault.verify import (
+    Finding,
+    changes_since_newest,
+    verify_history,
+    verify_seal,
+)
 
 PREVIOUS = digest_bytes(b"previous").sha256
 INVOICE = "docs/2026/inv.pdf"
@@ -504,3 +509,41 @@ async def test_history_compares_against_the_newest_readable_tree(
     verification = await verify_history(root, home)
     assert [f.seal_id for f in verification.findings] == [2]
     assert SealAdded(2) in verification.events
+
+
+async def test_one_seal_is_verified_like_the_history_does(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    first = await create_seal(root, home, [local_authority], NOW)
+    append_to_log(root)
+    await create_seal(root, home, [local_authority], LATER)
+    clean = await verify_seal(root, home, 2)
+    assert clean.findings == []
+    assert clean.status is not None
+    assert clean.status.proofs == {"local": Complete(LATER)}
+    rewrite_record(first.seal, time=LATER.isoformat())
+    broken = await verify_seal(root, home, 2)
+    history = await verify_history(root, home)
+    assert broken.findings == history.findings
+    assert "names previous root" in broken.findings[0].what
+    assert broken.status == history.seals[1]
+    tampered = await verify_seal(root, home, 1)
+    assert tampered.findings == []
+    assert tampered.status is not None
+    assert isinstance(tampered.status.proofs["local"], Failed)
+
+
+async def test_one_seal_reports_its_blobs_and_its_absence(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    created = await create_seal(root, home, [local_authority], NOW)
+    sha256 = await sealed_hash(home, created.seal, INVOICE)
+    object_store(home).path(sha256).unlink()
+    [finding] = (await verify_seal(root, home, 1)).findings
+    assert finding.what.startswith(f"{INVOICE}: no object {sha256}")
+    missing = await verify_seal(root, home, 2)
+    assert missing.status is None
+    assert missing.findings == [Finding(2, "the seal directory is missing")]
+    shutil.rmtree(created.seal.dir)
+    after_gap = await verify_seal(root, home, 2)
+    assert after_gap.findings == [Finding(2, "the seal directory is missing")]

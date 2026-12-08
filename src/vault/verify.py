@@ -24,8 +24,9 @@ that made it. Nothing here reads the authorities directory.
 """
 
 import asyncio
+import contextlib
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from vault.authorities.config import load_sealed_authority
@@ -211,44 +212,98 @@ async def _blob_findings(
     return findings
 
 
+@dataclass
+class _Verifier:
+    """The state one pass over seals accumulates: the seals that loaded,
+    for the chain links; the blob results per hash, since an unchanged
+    file is the same blob in every seal; the findings and statuses; and
+    the newest seal whose tree could be read."""
+
+    root: Path
+    home: Path
+    store: ObjectStore
+    present: list[int]
+    readable: dict[int, Seal] = field(default_factory=dict)
+    blob_problems: dict[str, str | None] = field(default_factory=dict)
+    findings: list[Finding] = field(default_factory=list)
+    statuses: list[SealStatus] = field(default_factory=list)
+    newest_with_tree: SealWithTree | None = None
+
+    async def verify(self, seal_id: int) -> None:
+        """Check one seal: its record, its chain link to the seal before
+        it when that one loaded, its tree, every blob the tree lists, and
+        its proofs with the sealed material."""
+        if seal_id not in self.present:
+            self.findings.append(
+                Finding(seal_id, "the seal directory is missing")
+            )
+            return
+        try:
+            seal = await load_seal(self.home, seal_id)
+        except VaultError as error:
+            self.findings.append(Finding(seal_id, str(error)))
+            return
+        self.readable[seal_id] = seal
+        self.findings.extend(
+            _chain_findings(seal, self.readable.get(seal_id - 1))
+        )
+        try:
+            with_tree = await seal.with_tree(self.store)
+        except VaultError as error:
+            self.findings.append(Finding(seal_id, f"tree: {error}"))
+            self.statuses.append(
+                await _unverifiable_proofs(
+                    seal, f"the seal's tree cannot be read: {error}"
+                )
+            )
+            return
+        self.newest_with_tree = with_tree
+        self.findings.extend(
+            await _blob_findings(
+                self.store, self.root, with_tree, self.blob_problems
+            )
+        )
+        self.statuses.append(
+            await verify_proofs(self.root, self.home, with_tree)
+        )
+
+
 async def verify_history(
     root: Path, home: Path, exclude: Collection[str] = ()
 ) -> Verification:
     """Check every seal and the chain between them, every blob the
     seals' trees list, verify every proof offline, and report the
     changes since the newest seal whose tree could be read."""
-    store = object_store(home)
     present = seal_ids(home)
-    findings: list[Finding] = []
-    statuses: list[SealStatus] = []
-    readable: dict[int, Seal] = {}
-    blob_problems: dict[str, str | None] = {}
-    newest_with_tree: SealWithTree | None = None
+    verifier = _Verifier(root, home, object_store(home), present)
     for seal_id in range(1, (present[-1] if present else 0) + 1):
-        if seal_id not in present:
-            findings.append(Finding(seal_id, "the seal directory is missing"))
-            continue
-        try:
-            seal = await load_seal(home, seal_id)
-        except VaultError as error:
-            findings.append(Finding(seal_id, str(error)))
-            continue
-        readable[seal_id] = seal
-        findings.extend(_chain_findings(seal, readable.get(seal_id - 1)))
-        try:
-            with_tree = await seal.with_tree(store)
-        except VaultError as error:
-            findings.append(Finding(seal_id, f"tree: {error}"))
-            statuses.append(
-                await _unverifiable_proofs(
-                    seal, f"the seal's tree cannot be read: {error}"
-                )
-            )
-            continue
-        newest_with_tree = with_tree
-        findings.extend(
-            await _blob_findings(store, root, with_tree, blob_problems)
-        )
-        statuses.append(await verify_proofs(root, home, with_tree))
-    events = await _changes_since(root, home, newest_with_tree, exclude)
-    return Verification(statuses, findings, events)
+        await verifier.verify(seal_id)
+    events = await _changes_since(
+        root, home, verifier.newest_with_tree, exclude
+    )
+    return Verification(verifier.statuses, verifier.findings, events)
+
+
+@dataclass(frozen=True)
+class SealVerification:
+    """One seal's proof statuses, None when its record could not be read,
+    and the findings about it."""
+
+    status: SealStatus | None
+    findings: list[Finding]
+
+
+async def verify_seal(root: Path, home: Path, seal_id: int) -> SealVerification:
+    """Check one seal as `verify_history` would: its record, its chain
+    link to the seal before it, its tree with every blob, and its
+    proofs."""
+    present = seal_ids(home)
+    verifier = _Verifier(root, home, object_store(home), present)
+    if seal_id - 1 in present:
+        # An unreadable seal before this one is the chain finding's to
+        # report; it is not this seal's finding.
+        with contextlib.suppress(VaultError):
+            verifier.readable[seal_id - 1] = await load_seal(home, seal_id - 1)
+    await verifier.verify(seal_id)
+    status = verifier.statuses[0] if verifier.statuses else None
+    return SealVerification(status, verifier.findings)
