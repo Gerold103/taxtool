@@ -17,6 +17,8 @@ from vault.authorities.config import (
     authority_dir,
     collect_authorities,
     create_authority,
+    remove_authority,
+    set_authority_enabled,
 )
 from vault.authorities.local_hmac import (
     KEY_FILE,
@@ -322,3 +324,42 @@ def test_config_round_trips_through_yaml() -> None:
     text = config.to_yaml()
     assert text.splitlines()[0] == "type: rfc3161"
     assert AuthorityConfig.from_yaml(text, "x") == config
+
+
+async def test_an_authority_is_disabled_and_enabled_in_place(
+    home: Path,
+) -> None:
+    await create_tsa(home)
+    disabled = await set_authority_enabled(home, "tsa", False)
+    assert disabled.config == AuthorityConfig(rfc3161.TYPE, False, TSA_SETTINGS)
+    [collected] = await collect_authorities(home)
+    assert collected.config == disabled.config
+    assert (authority_dir(home, "tsa") / CHAIN_FILE).is_file()
+    enabled = await set_authority_enabled(home, "tsa", True)
+    assert enabled.config == AuthorityConfig(rfc3161.TYPE, True, TSA_SETTINGS)
+    text = (authority_dir(home, "tsa") / AUTHORITY_FILE).read_text()
+    assert (
+        text == "type: rfc3161\nenabled: true\nurl: https://tsa.example/tsr\n"
+    )
+
+
+async def test_an_authority_is_removed_whole(home: Path) -> None:
+    await create_local(home)
+    await create_ots(home)
+    await remove_authority(home, "local")
+    assert not authority_dir(home, "local").exists()
+    [collected] = await collect_authorities(home)
+    assert collected.authority.name == "ots"
+
+
+@pytest.mark.parametrize("name", ["nobody", "a/b"])
+async def test_a_missing_authority_cannot_be_changed_or_removed(
+    home: Path, name: str
+) -> None:
+    await create_local(home)
+    with pytest.raises(VaultError):
+        await set_authority_enabled(home, name, False)
+    with pytest.raises(VaultError):
+        await remove_authority(home, name)
+    [collected] = await collect_authorities(home)
+    assert collected.config.enabled

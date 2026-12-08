@@ -11,7 +11,7 @@ import asyncio
 import os
 import shutil
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Self
 
@@ -256,3 +256,38 @@ async def create_authority(
     every later run will load it, then moved into place in one rename, so
     `authorities/` never receives a directory that does not load."""
     return await asyncio.to_thread(_create_authority, home, name, config, files)
+
+
+def _existing_authority_dir(home: Path, name: str) -> Path:
+    directory = authority_dir(home, name)
+    if not directory.is_dir():
+        raise VaultError(f"authority {name}: no directory {directory}")
+    return directory
+
+
+def _set_authority_enabled(
+    home: Path, name: str, enabled: bool
+) -> ConfiguredAuthority:
+    directory = _existing_authority_dir(home, name)
+    loaded = _load_authority(directory)
+    config = replace(loaded.config, enabled=enabled)
+    (directory / AUTHORITY_FILE).write_text(config.to_yaml(), encoding="utf-8")
+    return ConfiguredAuthority(config, loaded.authority)
+
+
+async def set_authority_enabled(
+    home: Path, name: str, enabled: bool
+) -> ConfiguredAuthority:
+    """Write `authorities/NAME/authority.yaml` with the flag set and the
+    type and settings as they were; the directory must load."""
+    return await asyncio.to_thread(_set_authority_enabled, home, name, enabled)
+
+
+def _remove_authority(home: Path, name: str) -> None:
+    remove_tree(_existing_authority_dir(home, name), home)
+
+
+async def remove_authority(home: Path, name: str) -> None:
+    """Delete `authorities/NAME/`; the next seal records the authority as
+    removed, and its proofs stay verifiable from the seals' trees."""
+    await asyncio.to_thread(_remove_authority, home, name)
