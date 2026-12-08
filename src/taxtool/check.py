@@ -14,8 +14,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from taxtool.business import unsealed_paths, vault_home
 from taxtool.errors import TaxError
 from taxtool.yamlfile import read_yaml_file
+from vault import verify
+from vault.seal import Failed, SealStatus
 
 PLACEHOLDER = "<replace>"
 _ID = re.compile(r"[a-z][a-z0-9-]{0,62}")
@@ -145,3 +148,37 @@ class YamlChecks:
                     "hyphen",
                 )
         return {str(k): item for k, item in items.items() if is_id(k)}
+
+
+def _vault_findings(
+    findings: Sequence[verify.Finding], statuses: Sequence[SealStatus]
+) -> list[Finding]:
+    """The vault's findings and its failed proofs as the owner's findings,
+    by seal: `seal 3` for the whole, `seal 3, proof by ots` for a proof."""
+    by_seal: list[tuple[int, Finding]] = [
+        (f.seal_id, Finding(f"seal {f.seal_id}", f.what)) for f in findings
+    ]
+    for status in statuses:
+        for name, proof in status.proofs.items():
+            if isinstance(proof, Failed):
+                where = f"seal {status.seal.id}, proof by {name}"
+                by_seal.append((status.seal.id, Finding(where, proof.why)))
+    by_seal.sort(key=lambda pair: pair[0])
+    return [finding for _, finding in by_seal]
+
+
+async def check_vault(root: Path) -> list[Finding]:
+    """`tax check vault`: the vault's verification of the whole history,
+    every seal, chain link, tree, blob and proof."""
+    home = vault_home(root)
+    verification = await verify.verify_history(
+        root, home, await unsealed_paths(root)
+    )
+    return _vault_findings(verification.findings, verification.seals)
+
+
+async def check_seal(root: Path, seal_id: int) -> list[Finding]:
+    """`tax check seal SEAL`: the same for one seal."""
+    verification = await verify.verify_seal(root, vault_home(root), seal_id)
+    statuses = [] if verification.status is None else [verification.status]
+    return _vault_findings(verification.findings, statuses)

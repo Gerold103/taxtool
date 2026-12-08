@@ -180,7 +180,7 @@ older seal is not restored in place, since that would delete logs that
 later seals sealed; it is read with `checkout`, into a separate
 directory.
 
-    tax check [master | law | logs | stage | vault | seal SEAL]
+    tax check [master | law | logs | vault | seal SEAL]
 
 Checks integrity: syntax, duplicates, and references that do not resolve.
 Without an argument it runs every check below in this order and prints
@@ -213,15 +213,15 @@ an entry that does not exist at that point; and every file an entry
 names, in its added or an amended event, is listed by the seal that
 covers the log holding that event.
 
-`stage` checks the stage the same way, and that every staged file exists
-with the digest recorded at staging.
+The stage has no check of its own: `tax status` reports a staged file
+that changed since staging, and `tax seal` refuses it.
 
 `vault` is the vault's own verification of the whole history: every seal
 record readable and naming its directory's id, the chain of previous
 hashes unbroken, every tree object present and intact, every blob a tree
 lists present and hashing to its name, and every proof verified against
-the authority's material from its seal's tree; then the changes since the
-newest seal. Findings name the seal.
+the authority's material from its seal's tree. Findings name the seal,
+and a proof that does not hold the seal and the authority.
 
 `seal SEAL` runs the `vault` check for one seal only: its record, its
 tree with every blob, and each of its proofs.

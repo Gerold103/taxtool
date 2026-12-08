@@ -24,7 +24,7 @@ from taxtool.business import (
     init_business_dir,
     init_env,
 )
-from taxtool.check import Finding
+from taxtool.check import Finding, check_seal, check_vault
 from taxtool.classify import (
     reset_everything,
     reset_hard,
@@ -67,7 +67,7 @@ from vault.seal import Abandoned, Failed, ProofStatus
 # handles a few documents per session; two workers keep it light while one
 # large file never blocks a second small one.
 THREAD_POOL_SIZE = 2
-CHECKS = ("master", "law")
+CHECKS = ("master", "law", "vault")
 
 
 def limit_thread_pool() -> None:
@@ -100,10 +100,12 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument(
         "what",
         nargs="?",
-        choices=CHECKS,
+        choices=(*CHECKS, "seal"),
         metavar="WHAT",
-        help=f"one of {', '.join(CHECKS)}; all of them when absent",
+        help=f"one of {', '.join(CHECKS)}, all of them when absent, or "
+        "seal SEAL for one seal",
     )
+    check.add_argument("seal", nargs="?", type=int, metavar="SEAL")
     commands.add_parser(
         "status", help="what changed since the last seal and what it needs"
     )
@@ -359,11 +361,24 @@ async def _findings(root: Path, name: str) -> list[Finding]:
             return await check_master(root)
         case "law":
             return await check_law(root)
+        case "vault":
+            return await check_vault(root)
     raise ValueError(f"no check named {name!r}")
 
 
-async def _check(what: str | None) -> int:
+async def _check(what: str | None, seal_id: int | None) -> int:
     root = find_business_dir(Path.cwd())
+    if what == "seal":
+        if seal_id is None:
+            raise TaxError("check seal needs the seal's id: tax check seal 3")
+        findings = await check_seal(root, seal_id)
+        for finding in findings:
+            print(finding)
+        if not findings:
+            print(f"seal {seal_id}: no findings")
+        return 1 if findings else 0
+    if seal_id is not None:
+        raise TaxError("only check seal takes a seal id")
     chosen = CHECKS if what is None else (what,)
     failed = 0
     for name in chosen:
@@ -395,7 +410,7 @@ async def _run(args: argparse.Namespace) -> int:
             await init_env(args.dir)
             print(f"Rebuilt {args.dir / TAX_DIR}/{ENV_DIR}/.")
         case "check":
-            return await _check(args.what)
+            return await _check(args.what, args.seal)
         case "status":
             return await _status()
         case "add" | "rm" | "amend":

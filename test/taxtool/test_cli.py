@@ -87,7 +87,9 @@ async def test_check_without_findings_says_so(
     monkeypatch.chdir(root)
     capsys.readouterr()
     assert await main(["check"]) == 0
-    assert capsys.readouterr().out == "master: no findings\nlaw: no findings\n"
+    assert capsys.readouterr().out == (
+        "master: no findings\nlaw: no findings\nvault: no findings\n"
+    )
 
 
 async def test_check_runs_every_check_and_reports_each(
@@ -104,7 +106,15 @@ async def test_check_runs_every_check_and_reports_each(
     assert await main(["check"]) == 1
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].startswith("master/addresses.yaml: ")
-    assert lines[-1] == "law: no findings"
+    assert lines[-2:] == ["law: no findings", "vault: no findings"]
+    assert await main(["check", "seal", "1"]) == 0
+    assert capsys.readouterr().out == "seal 1: no findings\n"
+    assert await main(["check", "seal"]) == 1
+    assert "needs the seal's id" in capsys.readouterr().err
+    assert await main(["check", "vault", "1"]) == 1
+    assert "only check seal takes a seal id" in capsys.readouterr().err
+    assert await main(["check", "seal", "4"]) == 1
+    assert capsys.readouterr().out == "seal 4: the seal directory is missing\n"
 
 
 async def test_check_outside_a_business_directory_fails(
