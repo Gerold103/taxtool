@@ -27,6 +27,7 @@ from taxtool.business import (
 from taxtool.check import Finding
 from taxtool.classify import (
     reset_everything,
+    reset_hard,
     reset_paths,
     stage_added_files,
     stage_amended_files,
@@ -140,6 +141,11 @@ def build_parser() -> argparse.ArgumentParser:
         "reset", help="take classifications off the stage; files stay"
     )
     reset.add_argument("paths", nargs="*", type=Path, metavar="PATH")
+    reset.add_argument(
+        "--hard",
+        action="store_true",
+        help="return the directory to the last seal instead",
+    )
     seal = commands.add_parser(
         "seal", help="turn the stage into a log and seal everything"
     )
@@ -315,8 +321,24 @@ async def _classify(args: argparse.Namespace) -> None:
             print(f"Staged {log}")
 
 
-async def _reset(given: Sequence[Path]) -> None:
+async def _reset_hard(root: Path) -> None:
+    result = await reset_hard(root)
+    print(f"Returned to seal {result.seal.id}.")
+    for path in result.restored:
+        print(f"Restored {path}")
+    for path in result.deleted:
+        print(f"Deleted  {path}")
+    if not result.restored and not result.deleted:
+        print("Nothing the seal lists had changed.")
+
+
+async def _reset(given: Sequence[Path], hard: bool) -> None:
     root = find_business_dir(Path.cwd())
+    if hard:
+        if given:
+            raise TaxError("reset --hard takes no paths: it is all or nothing")
+        await _reset_hard(root)
+        return
     if given:
         dropped = await reset_paths(root, relative_paths(root, given))
     else:
@@ -379,7 +401,7 @@ async def _run(args: argparse.Namespace) -> int:
         case "add" | "rm" | "amend":
             await _classify(args)
         case "reset":
-            await _reset(args.paths)
+            await _reset(args.paths, args.hard)
         case "seal":
             await _seal(args)
         case "authority":

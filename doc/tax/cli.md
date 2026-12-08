@@ -173,9 +173,12 @@ are deleted; `.tax/var/` is emptied. Owner's files the tree does not list
 are left where they are, staged or not, and become unclassified changes:
 `git reset --hard` would delete the staged ones, but git already holds
 their bytes when they are staged and we do not, so deleting them would
-lose them. The state at an older seal is not restored in place, since
-that would delete logs that later seals sealed; it is read with
-`checkout`, into a separate directory.
+lose them. A listed file whose bytes neither the store nor the file
+holds is reported after everything else was restored, since the
+directory cannot be returned to the seal without it. The state at an
+older seal is not restored in place, since that would delete logs that
+later seals sealed; it is read with `checkout`, into a separate
+directory.
 
     tax check [master | law | logs | stage | vault | seal SEAL]
 

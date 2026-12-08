@@ -4,9 +4,10 @@ import pytest
 
 from support.business import seal_everything
 from support.seals import LATER, NOW
-from taxtool.business import init_business_dir
+from taxtool.business import init_business_dir, var_dir, vault_home
 from taxtool.classify import (
     reset_everything,
+    reset_hard,
     reset_paths,
     stage_added_files,
     stage_amended_files,
@@ -24,6 +25,7 @@ from taxtool.stage import (
 from taxtool.status import read_status
 from vault.events import FileAdded, FileChanged, FileDeleted
 from vault.hashing import digest_bytes
+from vault.seal import object_store
 
 CONTRACT = "docs/contract.pdf"
 LOG = ".tax/logs/2026/12/05/log_000001.yaml"
@@ -276,3 +278,53 @@ async def test_reset_without_paths_drops_everything_even_damaged(
     assert await reset_everything(business) is None
     assert not stage_file(business).exists()
     assert (await read_status(business)).unclassified == [FileAdded("a.txt")]
+
+
+async def test_reset_hard_returns_to_the_newest_seal(business: Path) -> None:
+    (business / "edit.txt").write_text("v1")
+    (business / "old.txt").write_text("old")
+    await seal_everything(business, LATER)
+    (business / "edit.txt").write_text("v2")
+    (business / "old.txt").unlink()
+    (business / CONTRACT).rename(business / "docs" / "lease.pdf")
+    (business / "new.txt").write_text("new")
+    await stage_added_files(business, ["new.txt"], None)
+    planted = ".tax/logs/2026/12/06/log_000001.yaml"
+    (business / planted).parent.mkdir(parents=True)
+    (business / planted).write_text("[]\n")
+    result = await reset_hard(business)
+    assert result.seal.id == 3
+    assert result.restored == ["edit.txt", "old.txt", CONTRACT]
+    assert result.deleted == [planted]
+    assert (business / "edit.txt").read_text() == "v1"
+    assert (business / "old.txt").read_text() == "old"
+    assert (business / CONTRACT).read_bytes() == b"%PDF-1.7\n"
+    assert (business / "docs" / "lease.pdf").is_file()
+    assert (business / "new.txt").read_text() == "new"
+    assert not (business / planted).exists()
+    assert not var_dir(business).exists()
+    status = await read_status(business)
+    assert status.failure == []
+    assert status.stage.is_empty()
+    assert status.unclassified == [
+        FileAdded("docs/lease.pdf"),
+        FileAdded("new.txt"),
+    ]
+    assert (await reset_hard(business)).restored == []
+
+
+async def test_reset_hard_reports_lost_bytes_after_restoring_the_rest(
+    business: Path,
+) -> None:
+    (business / "edit.txt").write_text("v1")
+    await seal_everything(business, LATER)
+    (business / "edit.txt").write_text("v2")
+    (business / CONTRACT).write_bytes(b"%PDF-1.7\nedited\n")
+    object_store(vault_home(business)).path(digest_bytes(b"v1").sha256).unlink()
+    with pytest.raises(TaxError, match="edit.txt: no object") as failure:
+        await reset_hard(business)
+    assert str(failure.value).startswith(
+        "not everything could be restored to seal 3:\n"
+    )
+    assert (business / CONTRACT).read_bytes() == b"%PDF-1.7\n"
+    assert (business / "edit.txt").read_text() == "v2"

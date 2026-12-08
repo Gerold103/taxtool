@@ -358,3 +358,33 @@ async def test_authority_commands_print_what_they_did(
     )
     assert await main(["authority", "rm", "ots"]) == 1
     assert "no directory" in capsys.readouterr().err
+
+
+async def test_reset_hard_prints_what_it_restored_and_deleted(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "biz"
+    assert await main(["init", str(root)]) == 0
+    monkeypatch.chdir(root)
+    (root / ".tax" / "master" / "business.yaml").write_text("version: 1\n")
+    planted = root / ".tax" / "logs" / "2026" / "12" / "06" / "log_000001.yaml"
+    planted.parent.mkdir(parents=True)
+    planted.write_text("[]\n")
+    capsys.readouterr()
+    assert await main(["reset", "--hard", "x"]) == 1
+    assert "takes no paths" in capsys.readouterr().err
+    assert await main(["reset", "--hard"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "Returned to seal 1.",
+        "Restored .tax/master/business.yaml",
+        "Deleted  .tax/logs/2026/12/06/log_000001.yaml",
+    ]
+    assert await main(["status"]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == ["Nothing to classify."]
+    assert await main(["reset", "--hard"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "Returned to seal 1.",
+        "Nothing the seal lists had changed.",
+    ]

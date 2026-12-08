@@ -10,10 +10,12 @@ before any is staged, so a call stages everything or nothing.
 """
 
 import asyncio
+import os
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
-from taxtool.business import LOGS_DIR, TAX_DIR, var_dir
+from taxtool.business import LOGS_DIR, TAX_DIR, var_dir, vault_home
 from taxtool.errors import TaxError
 from taxtool.stage import (
     FileChange,
@@ -32,9 +34,13 @@ from taxtool.status import (
     read_status,
     refuse_failure_state,
 )
+from vault.errors import VaultError
 from vault.events import FileAdded, FileChanged, FileDeleted, FileMoved
 from vault.hashing import digest_file
-from vault.removal import remove_file
+from vault.removal import remove_file, remove_tree
+from vault.seal import Seal, object_store
+
+RESTORE_TEMP_FILE = "restore.tmp"
 
 
 def _changes_by_path(events: Sequence[FileEvent]) -> dict[str, FileEvent]:
@@ -245,3 +251,70 @@ async def reset_everything(root: Path) -> list[StagedItem] | None:
     if file.is_file():
         await asyncio.to_thread(remove_file, file, var_dir(root))
     return None if stage is None else list(stage.items)
+
+
+@dataclass(frozen=True)
+class HardReset:
+    """What `tax reset --hard` did: the seal returned to, the paths put
+    back to the bytes its tree lists, and the paths deleted."""
+
+    seal: Seal
+    restored: list[str]
+    deleted: list[str]
+
+
+def _restore_file(root: Path, path: str, data: bytes) -> None:
+    var = var_dir(root)
+    var.mkdir(parents=True, exist_ok=True)
+    temporary = var / RESTORE_TEMP_FILE
+    temporary.write_bytes(data)
+    target = root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(temporary, target)
+
+
+def _remove_var(root: Path) -> None:
+    var = var_dir(root)
+    if var.is_dir():
+        remove_tree(var, root)
+
+
+async def reset_hard(root: Path) -> HardReset:
+    """`tax reset --hard`: every file the newest seal lists is put back to
+    the bytes the store holds for it, a log no seal lists is deleted, and
+    `.tax/var/` goes with the stage. Owner's files the seal does not list
+    stay and become changes to classify. A listed file whose bytes
+    neither the store nor the file holds is reported after everything
+    else was restored."""
+    status = await read_status(root)
+    store = object_store(vault_home(root))
+    listed = (await status.newest.with_tree(store)).manifest.files
+    logs = f"{TAX_DIR}/{LOGS_DIR}/"
+    restored: list[str] = []
+    deleted: list[str] = []
+    lost: list[str] = []
+    for event in status.all_changes:
+        match event:
+            case FileAdded(path=path):
+                if path.startswith(logs):
+                    await asyncio.to_thread(remove_file, root / path, root)
+                    deleted.append(path)
+                continue
+            case FileChanged(path=path) | FileDeleted(path=path):
+                pass
+            case FileMoved(from_path=path):
+                pass
+        try:
+            data = await store.get(listed[path], root / path)
+        except VaultError as error:
+            lost.append(f"{path}: {error}")
+            continue
+        await asyncio.to_thread(_restore_file, root, path, data)
+        restored.append(path)
+    if lost:
+        raise TaxError(
+            "not everything could be restored to seal "
+            f"{status.newest.id}:\n" + "\n".join(lost)
+        )
+    await asyncio.to_thread(_remove_var, root)
+    return HardReset(status.newest, restored, deleted)

@@ -38,8 +38,9 @@ and nobody re-derives them. `doc/risks.md` holds what they prove.
   dropped: an event's path plus the covering seal's tree is the same
   binding, and the tree pins the bytes.
 - Phase 2 builds on the trees: `checkout` rebuilds the data root as it
-  was at a seal from the trees and the store, and `reset --hard` does
-  the same in place for the last seal. `diff` shows the content
+  was at a seal from the trees and the store, as `reset --hard` already
+  does in place for the last seal, which Phase 1 needed as the way out
+  of the failure state. `diff` shows the content
   difference between two
   seals, or a seal and the working tree: line by line for text files
   such as logs and config, by hash and size for documents, not merely
@@ -70,12 +71,12 @@ and nobody re-derives them. `doc/risks.md` holds what they prove.
   directory without verifying it; verification is `check`'s.
 
 ## Phase 1: records and seals
-- `check` with its logs, stage, vault and seal checks; `reset --hard`;
-  and `log`, the walk over the seals with the proof states, the events
-  and the changed paths of each. The log a seal covers is found as the
-  one new file under `.tax/logs/` in the tree diff against the previous
-  seal; tags on a seal record, key-value pairs the application could read
-  back, were considered for this and not needed.
+- `check` with its logs, stage, vault and seal checks, and `log`, the
+  walk over the seals with the proof states, the events and the changed
+  paths of each. The log a seal covers is found as the one new file under
+  `.tax/logs/` in the tree diff against the previous seal; tags on a seal
+  record, key-value pairs the application could read back, were
+  considered for this and not needed.
 - Entries of five kinds, document, invoice, payment, conversion and
   asset, each with files and a comment, payments categorised by the
   names in `.tax/law/`, classified through a stage that `seal` turns into
