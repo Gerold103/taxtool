@@ -10,6 +10,7 @@ from taxtool.errors import TaxError
 from taxtool.status import BusinessStatus, paths_of, read_status
 from vault.authorities import ProofPhase
 from vault.authorities.local_hmac import TOKEN_FILE
+from vault.errors import VaultError
 from vault.events import (
     AuthorityChanged,
     FileAdded,
@@ -18,7 +19,7 @@ from vault.events import (
     FileMoved,
     ProofAbandoned,
 )
-from vault.seal import Failed, abandon_proof, proof_dir
+from vault.seal import Failed, abandon_proof, head_file, proof_dir
 
 CONTRACT = "docs/contract.pdf"
 PLANTED_LOG = ".tax/logs/2026/12/05/log_000001.yaml"
@@ -154,6 +155,9 @@ async def test_a_missing_proof_and_a_broken_authority_show_in_the_proofs(
 
 async def test_without_a_seal_the_vault_is_damaged(business: Path) -> None:
     shutil.rmtree(vault_home(business) / "seals")
+    with pytest.raises(VaultError, match="seal 1: no record"):
+        await read_status(business)
+    head_file(vault_home(business)).unlink()
     with pytest.raises(TaxError, match="has no seal"):
         await read_status(business)
 

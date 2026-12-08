@@ -37,18 +37,19 @@ from vault.manifest import Manifest
 from vault.objects import ObjectStore
 from vault.scan import compare_manifests, scan_files
 from vault.seal import (
-    CACHE_FILE,
     Failed,
     ProofStatus,
     Seal,
     SealStatus,
     SealWithTree,
+    cache_file,
     home_relative_to_root,
     latest_seal,
     load_seal,
     object_store,
     proof_dir,
     read_abandoned_marker,
+    read_head,
     seal_ids,
     unsealed_paths,
 )
@@ -91,7 +92,7 @@ async def _changes_since(
     else:
         left_out.append(str(inside / SEALS_DIR / newest.seal.dir.name))
         sealed = newest.manifest
-    current = await scan_files(root, left_out, home / CACHE_FILE)
+    current = await scan_files(root, left_out, cache_file(home))
     return classify_changes(compare_manifests(sealed, current), sealed, inside)
 
 
@@ -144,12 +145,15 @@ async def changes_since_newest(
 
 
 def _chain_findings(seal: Seal, before: Seal | None) -> list[Finding]:
-    """Whether `seal` names the root of the seal before it, which is the
-    one chain link each record carries."""
+    """Whether `seal` names the seal before it by directory and by the
+    hash of its record, which is the chain link each record carries."""
+    previous = seal.record.previous
     if seal.id == 1:
-        if seal.record.previous is None:
+        if previous is None:
             return []
         return [Finding(1, "the first seal names a previous seal")]
+    if previous is None:
+        return [Finding(seal.id, "names no previous seal")]
     if before is None:
         return [
             Finding(
@@ -158,15 +162,24 @@ def _chain_findings(seal: Seal, before: Seal | None) -> list[Finding]:
                 "or unreadable",
             )
         ]
-    if seal.record.previous != before.root:
-        return [
+    findings = []
+    if previous.seal != before.id:
+        findings.append(
             Finding(
                 seal.id,
-                f"names previous root {seal.record.previous!r}, but seal "
+                f"names previous seal {previous.seal}, but follows seal "
+                f"{before.id}",
+            )
+        )
+    if previous.sha256 != before.root:
+        findings.append(
+            Finding(
+                seal.id,
+                f"names previous root {previous.sha256!r}, but seal "
                 f"{before.id}'s record hashes to {before.root}",
             )
-        ]
-    return []
+        )
+    return findings
 
 
 async def _blob_problem(store: ObjectStore, sha256: str) -> str | None:
@@ -223,6 +236,7 @@ class _Verifier:
     home: Path
     store: ObjectStore
     present: list[int]
+    head: int | None = None
     readable: dict[int, Seal] = field(default_factory=dict)
     blob_problems: dict[str, str | None] = field(default_factory=dict)
     findings: list[Finding] = field(default_factory=list)
@@ -257,7 +271,8 @@ class _Verifier:
                 )
             )
             return
-        self.newest_with_tree = with_tree
+        if self.head is None or seal_id <= self.head:
+            self.newest_with_tree = with_tree
         self.findings.extend(
             await _blob_findings(
                 self.store, self.root, with_tree, self.blob_problems
@@ -275,9 +290,28 @@ async def verify_history(
     seals' trees list, verify every proof offline, and report the
     changes since the newest seal whose tree could be read."""
     present = seal_ids(home)
+    highest = present[-1] if present else 0
     verifier = _Verifier(root, home, object_store(home), present)
-    for seal_id in range(1, (present[-1] if present else 0) + 1):
+    try:
+        verifier.head = await asyncio.to_thread(read_head, home)
+    except VaultError as error:
+        verifier.findings.append(Finding(highest, str(error)))
+    for seal_id in range(1, highest + 1):
         await verifier.verify(seal_id)
+    head = verifier.head
+    if head is not None and head not in present:
+        verifier.findings.append(
+            Finding(head, "HEAD names this seal, but it has no directory")
+        )
+    for seal_id in present:
+        if head is not None and seal_id > head:
+            verifier.findings.append(
+                Finding(
+                    seal_id,
+                    f"beyond HEAD, which names seal {head}: a seal that did "
+                    "not complete",
+                )
+            )
     events = await _changes_since(
         root, home, verifier.newest_with_tree, exclude
     )

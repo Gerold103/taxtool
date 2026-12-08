@@ -14,7 +14,8 @@ to the application.
       authorities/<name>/<material>   key, certificate chain
       var/objects/                    a blob before it is renamed in
       var/authorities/<name>/         an authority being built or rebuilt
-      cache                           stat cache of the last scan
+      state/HEAD                      the newest seal's directory name
+      state/cache                     stat cache of the last scan
 
 The vault works with three kinds of things. A blob is a piece of content
 stored under its own hash. A tree object is a blob that lists one
@@ -114,19 +115,28 @@ on its own.
 that directories sort. `seal.yaml` is the record:
 
     version: 1
-    id: 3
+    id: '000003'
     time: '2026-11-27T10:00:00+00:00'
     tree:
       sha256: <root tree object>
       size: <its size in bytes>
-    previous: <sha256 of seal 2's seal.yaml, or null for seal 1>
+    previous:
+      seal: '000002'
+      sha256: <sha256 of seal 2's seal.yaml>
     authorities:
     - local
     - ots
 
+`id` is the seal's directory name. On disk a seal is always named that
+way, in `id`, in `previous` and in HEAD, so that the form can change
+later while existing vaults stay readable; in memory it is a number.
 `tree` names the root tree object of the data root as scanned at that
-moment. `previous` names the hash of the previous seal's record, so the
-seals form one chain. `authorities` names every authority asked, so that
+moment. `previous` names the seal before this one by its directory name
+and by the hash of its record, `null` for seal 1: the hash makes the
+seals one signed chain, and the name makes walking it from the newest
+seal down a matter of path joins, so the numbering of the directories is
+a naming convention and nothing the code relies on. `authorities` names
+every authority asked, so that
 a missing proof is a finding and not an unknown. The SHA-256 of the
 record's bytes is the root hash the authorities stamp, so one proof
 covers the tree, the time and the chain link. The record is written
@@ -134,7 +144,7 @@ read-only and never changed. Its time is UTC, since it is for the
 authorities.
 
 A seal's tree lists every regular file under the data root except
-`objects/`, `var/` and `cache` in the home, the paths the caller
+`objects/`, `var/` and `state/` in the home, the paths the caller
 excludes, and the seal's own directory, which does not exist when the
 tree is written and which the next seal is the first to cover. Symbolic
 links and special files are errors. The newest seal is therefore
@@ -146,7 +156,10 @@ names it.
 Creating a seal asks every enabled authority and requires at least one
 to accept the root hash, complete or pending; if none does, the seal
 directory is removed again and the error names every failure, so no seal
-exists without a proof attempt behind it.
+exists without a proof attempt behind it. `state/HEAD` is written last,
+so a seal is complete exactly when HEAD names it or a later one; a seal
+directory beyond HEAD is one that did not complete, after a crash, and
+verification reports it as such.
 
 `seals/<NNNNNN>/proof/<authority>/` holds what the named authority wrote,
 one directory per name in the record's `authorities`. By type:
@@ -193,12 +206,21 @@ material. An authority is retired for new seals by setting `enabled:
 false`, or by deleting its directory, which the next seal records as an
 authority removed and which makes nothing unverifiable.
 
-## The stat cache
+## State
+
+`state/` holds what the vault knows about itself between runs, and
+nothing in it is a record; no seal covers it.
+
+`HEAD` holds the directory name of the newest seal, `000003`, so that
+finding it is one small read and not a listing of `seals/`, and every
+walk over the seals starts there and follows each record's `previous`.
+It is written as `HEAD.tmp` renamed into place, as the last step of
+sealing. HEAD missing while seals exist is a critical error: the newest
+seal is then unknown, and it is not recovered automatically.
 
 `cache` holds, for every file of the last scan, its size, modification
 time and hash, so that an unchanged file is not hashed again. It is
 derived data: deleting it costs one full scan and changes nothing else.
-No seal covers it.
 
 ## Scratch space
 

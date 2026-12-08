@@ -47,10 +47,12 @@ from vault.hashing import digest_bytes
 from vault.seal import (
     VAR_DIR,
     Failed,
+    PreviousSeal,
     Seal,
     abandon_proof,
     complete_proofs,
     create_seal,
+    head_file,
     object_store,
 )
 from vault.tree import read_tree
@@ -281,7 +283,7 @@ async def test_history_reports_a_broken_chain_link(
     assert finding.seal_id == 2
     assert f"names previous root '{first.seal.root}'" in finding.what
     assert "seal 1's record hashes to" in finding.what
-    assert second.seal.record.previous == first.seal.root
+    assert second.seal.record.previous == PreviousSeal(1, first.seal.root)
     assert isinstance(verification.seals[0].proofs["local"], Failed)
     assert verification.seals[1].proofs == {"local": Complete(LATER)}
     assert verification.events == [SealTampered(1)]
@@ -291,7 +293,9 @@ async def test_history_reports_a_first_seal_with_a_previous(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
     created = await create_seal(root, home, [local_authority], NOW)
-    rewrite_record(created.seal, previous=PREVIOUS)
+    rewrite_record(
+        created.seal, previous={"seal": "000005", "sha256": PREVIOUS}
+    )
     verification = await verify_history(root, home)
     assert verification.findings == [
         Finding(1, "the first seal names a previous seal")
@@ -316,6 +320,66 @@ async def test_history_reports_a_missing_seal(
         ),
         SealRemoved(1),
     ]
+
+
+async def test_a_seal_beyond_head_did_not_complete(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    await create_seal(root, home, [local_authority], NOW)
+    append_to_log(root)
+    await create_seal(root, home, [local_authority], LATER)
+    head_file(home).write_text("000001\n")
+    newest, events = await changes_since_newest(root, home)
+    assert newest is not None
+    assert newest.id == 1
+    assert SealAdded(2) in events
+    verification = await verify_history(root, home)
+    assert verification.findings == [
+        Finding(
+            2, "beyond HEAD, which names seal 1: a seal that did not complete"
+        )
+    ]
+    assert [s.seal.id for s in verification.seals] == [1, 2]
+    assert SealAdded(2) in verification.events
+
+
+async def test_a_lost_or_wrong_head_is_a_finding_and_an_error(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    await create_seal(root, home, [local_authority], NOW)
+    head_file(home).write_text("000007\n")
+    verification = await verify_history(root, home)
+    assert verification.findings == [
+        Finding(7, "HEAD names this seal, but it has no directory")
+    ]
+    with pytest.raises(VaultError, match="no record"):
+        await changes_since_newest(root, home)
+    head_file(home).unlink()
+    verification = await verify_history(root, home)
+    [finding] = verification.findings
+    assert finding.seal_id == 1
+    assert "HEAD is missing: the newest seal is unknown" in finding.what
+    with pytest.raises(VaultError, match="HEAD is missing"):
+        await changes_since_newest(root, home)
+    with pytest.raises(VaultError, match="HEAD is missing"):
+        await create_seal(root, home, [local_authority], LATER)
+
+
+async def test_a_wrong_previous_name_is_a_chain_finding(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    first = await create_seal(root, home, [local_authority], NOW)
+    second = await create_seal(root, home, [local_authority], LATER)
+    rewrite_record(
+        second.seal, previous={"seal": "000009", "sha256": first.seal.root}
+    )
+    verification = await verify_history(root, home)
+    assert [f.what for f in verification.findings] == [
+        "names previous seal 9, but follows seal 1"
+    ]
+    rewrite_record(second.seal, previous=None)
+    verification = await verify_history(root, home)
+    assert [f.what for f in verification.findings] == ["names no previous seal"]
 
 
 async def test_history_reports_an_unreadable_record(

@@ -27,15 +27,17 @@ from vault.hashing import digest_bytes
 from vault.manifest import Manifest
 from vault.scan import compare_manifests, scan_files
 from vault.seal import (
-    CACHE_FILE,
     VAR_DIR,
     Abandoned,
     Failed,
+    PreviousSeal,
     SealRecord,
     abandon_proof,
+    cache_file,
     complete_proofs,
     copy_files_into_store,
     create_seal,
+    head_file,
     latest_seal,
     load_seal,
     object_store,
@@ -46,7 +48,7 @@ from vault.seal import (
 )
 
 A = digest_bytes(b"a")
-PREVIOUS = digest_bytes(b"previous").sha256
+PREVIOUS = PreviousSeal(2, digest_bytes(b"previous").sha256)
 
 
 async def test_first_seal_records_tree_time_and_authorities(
@@ -83,7 +85,8 @@ async def test_tree_covers_data_and_home_but_not_store_scratch_and_cache(
         ".app/.vault/authorities/local/authority.yaml",
         ".app/.vault/authorities/local/key",
     }
-    assert (home / CACHE_FILE).is_file()
+    assert cache_file(home).is_file()
+    assert head_file(home).read_text() == "000001\n"
     assert len(list(object_store(home))) > 0
 
 
@@ -138,7 +141,9 @@ async def test_second_seal_chains_to_and_covers_the_first(
         log.write("- two\n")
     second = await create_seal(root, home, [local_authority], LATER)
     assert second.seal.id == 2
-    assert second.seal.record.previous == first.seal.root
+    assert second.seal.record.previous == PreviousSeal(1, first.seal.root)
+    assert head_file(home).read_text() == "000002\n"
+    assert (await latest_seal(home)) == second.seal
     manifest = await tree.read_tree(object_store(home), second.seal.record.tree)
     record = ".app/.vault/seals/000001/seal.yaml"
     assert manifest.files[record].sha256 == first.seal.root
@@ -250,12 +255,14 @@ def test_record_yaml_is_readable_by_hand() -> None:
     record = SealRecord(3, NOW, A, PREVIOUS, ("local", "ots"))
     assert record.to_yaml() == (
         "version: 1\n"
-        "id: 3\n"
+        "id: '000003'\n"
         "time: '2026-11-27T10:00:00+00:00'\n"
         "tree:\n"
         f"  sha256: {A.sha256}\n"
         "  size: 1\n"
-        f"previous: {PREVIOUS}\n"
+        "previous:\n"
+        "  seal: '000002'\n"
+        f"  sha256: {PREVIOUS.sha256}\n"
         "authorities:\n"
         "- local\n"
         "- ots\n"
@@ -270,7 +277,8 @@ def test_record_round_trips_with_and_without_previous() -> None:
 
 def test_unquoted_time_is_accepted() -> None:
     record = SealRecord(1, NOW, A, None, ("local",))
-    text = record.to_yaml().replace("'", "")
+    quoted = f"'{NOW.isoformat()}'"
+    text = record.to_yaml().replace(quoted, NOW.isoformat())
     assert isinstance(yaml.safe_load(text)["time"], datetime)
     assert SealRecord.from_yaml(text) == record
 
@@ -278,7 +286,7 @@ def test_unquoted_time_is_accepted() -> None:
 def record_text(**overrides: Any) -> str:
     data: dict[str, Any] = {
         "version": 1,
-        "id": 1,
+        "id": "000001",
         "time": NOW.isoformat(),
         "tree": {"sha256": A.sha256, "size": 1},
         "previous": None,
@@ -294,8 +302,9 @@ def record_text(**overrides: Any) -> str:
         ("", "not a seal record"),
         ("a: [", "not YAML"),
         (record_text(version=2), "unknown version"),
-        (record_text(id=0), "positive integer"),
-        (record_text(id="1"), "positive integer"),
+        (record_text(id=1), "must name a seal directory"),
+        (record_text(id="000000"), "must name a seal directory"),
+        (record_text(id="1"), "must name a seal directory"),
         (record_text(time="absent"), "time is missing"),
         (record_text(time="yesterday"), "unreadable time"),
         (record_text(time="2026-11-27T10:00:00"), "timezone"),

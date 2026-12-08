@@ -59,6 +59,9 @@ from vault.tree import check_path_component
 VERSION = 1
 OBJECTS_DIR = "objects"
 VAR_DIR = "var"
+STATE_DIR = "state"
+HEAD_FILE = "HEAD"
+HEAD_TEMP_FILE = "HEAD.tmp"
 CACHE_FILE = "cache"
 # Seal directories sort by name, so ids are zero-padded. Six digits is
 # one seal a day for 2700 years.
@@ -78,6 +81,55 @@ def _parse_utc_time(value: Any, what: str) -> datetime:
     return check_time(value)
 
 
+def seal_name(seal_id: int) -> str:
+    """A seal's id as it is written on disk, in the record, in `previous`
+    and in HEAD: its directory name, six digits with leading zeros. In
+    memory a seal id is the number; these two functions are the whole of
+    the on-disk form, so a later format needs only them changed."""
+    return f"{seal_id:0{ID_WIDTH}d}"
+
+
+def _is_seal_name(name: str) -> bool:
+    return name.isdigit() and len(name) == ID_WIDTH
+
+
+def parse_seal_name(value: Any, what: str) -> int:
+    if not isinstance(value, str) or not _is_seal_name(value) or int(value) < 1:
+        raise VaultError(
+            f"{what}: must name a seal directory, {ID_WIDTH} digits from "
+            f"{seal_name(1)}"
+        )
+    return int(value)
+
+
+@dataclass(frozen=True)
+class PreviousSeal:
+    """The chain link a record carries: the seal before it by id, written
+    as its directory name, so that the walk from HEAD down is path joins,
+    and by the hash of its record, so that the link is signed."""
+
+    seal: int
+    sha256: str
+
+
+def _parse_previous(value: Any, what: str) -> PreviousSeal | None:
+    if value is None:
+        return None
+    if (
+        not isinstance(value, dict)
+        or not isinstance(value.get("sha256"), str)
+        or not is_sha256_hex(value["sha256"])
+    ):
+        raise VaultError(
+            f"{what}: previous must name a seal directory and the sha256 of "
+            "its record"
+        )
+    return PreviousSeal(
+        parse_seal_name(value.get("seal"), f"{what}: previous"),
+        value["sha256"],
+    )
+
+
 @dataclass(frozen=True)
 class SealRecord:
     """The content of `seal.yaml`: what was sealed, when, after which seal
@@ -86,16 +138,22 @@ class SealRecord:
     id: int
     time: datetime
     tree: Digest
-    previous: str | None
+    previous: PreviousSeal | None
     authorities: tuple[str, ...]
 
     def to_yaml(self) -> str:
+        previous = None
+        if self.previous is not None:
+            previous = {
+                "seal": seal_name(self.previous.seal),
+                "sha256": self.previous.sha256,
+            }
         data = {
             "version": VERSION,
-            "id": self.id,
+            "id": seal_name(self.id),
             "time": self.time.isoformat(),
             "tree": {"sha256": self.tree.sha256, "size": self.tree.size},
-            "previous": self.previous,
+            "previous": previous,
             "authorities": list(self.authorities),
         }
         text: str = yaml.safe_dump(
@@ -111,17 +169,11 @@ class SealRecord:
             raise VaultError("not a seal record: not YAML") from error
         if not isinstance(data, dict) or data.get("version") != VERSION:
             raise VaultError("not a seal record: missing or unknown version")
-        seal_id = data.get("id")
-        if not isinstance(seal_id, int) or seal_id < 1:
-            raise VaultError("seal record: id is not a positive integer")
+        seal_id = parse_seal_name(data.get("id"), "seal record: id")
         what = f"seal {seal_id}"
         time = _parse_utc_time(data.get("time"), what)
         root = parse_digest("tree", data.get("tree"))
-        previous = data.get("previous")
-        if previous is not None and (
-            not isinstance(previous, str) or not is_sha256_hex(previous)
-        ):
-            raise VaultError(f"{what}: previous is not a sha256 hex digest")
+        previous = _parse_previous(data.get("previous"), what)
         names = data.get("authorities")
         if (
             not isinstance(names, list)
@@ -189,7 +241,7 @@ class SealStatus:
 
 
 def seal_dir(home: Path, seal_id: int) -> Path:
-    return home / SEALS_DIR / f"{seal_id:0{ID_WIDTH}d}"
+    return home / SEALS_DIR / seal_name(seal_id)
 
 
 def proof_dir(seal: Seal, authority: str) -> Path:
@@ -197,17 +249,48 @@ def proof_dir(seal: Seal, authority: str) -> Path:
 
 
 def seal_ids(home: Path) -> list[int]:
-    """Ids of the seal directories present, ascending."""
+    """Ids of the seal directories present, ascending. The walk over the
+    seals goes from HEAD down the chain; this is for checking that every
+    directory is on it."""
     seals = home / SEALS_DIR
     if not seals.is_dir():
         return []
     return sorted(
         int(entry.name)
         for entry in seals.iterdir()
-        if entry.is_dir()
-        and entry.name.isdigit()
-        and len(entry.name) == ID_WIDTH
+        if entry.is_dir() and _is_seal_name(entry.name)
     )
+
+
+def cache_file(home: Path) -> Path:
+    return home / STATE_DIR / CACHE_FILE
+
+
+def head_file(home: Path) -> Path:
+    return home / STATE_DIR / HEAD_FILE
+
+
+def read_head(home: Path) -> int | None:
+    """The id of the newest seal, from `state/HEAD`; None before the first
+    seal. HEAD missing while seals exist is an error, since the newest
+    seal is then unknown, and it is not recovered."""
+    path = head_file(home)
+    if not path.is_file():
+        if seal_ids(home):
+            raise VaultError(
+                f"{path} is missing: the newest seal is unknown; this is not "
+                "recovered automatically"
+            )
+        return None
+    return parse_seal_name(path.read_text(encoding="utf-8").strip(), str(path))
+
+
+def _write_head(home: Path, seal_id: int) -> None:
+    state = home / STATE_DIR
+    state.mkdir(parents=True, exist_ok=True)
+    temporary = state / HEAD_TEMP_FILE
+    temporary.write_text(f"{seal_name(seal_id)}\n", encoding="utf-8")
+    os.replace(temporary, head_file(home))
 
 
 def _load_seal(home: Path, seal_id: int) -> Seal:
@@ -229,8 +312,9 @@ async def load_seal(home: Path, seal_id: int) -> Seal:
 
 
 async def latest_seal(home: Path) -> Seal | None:
-    present = seal_ids(home)
-    return await load_seal(home, present[-1]) if present else None
+    """The seal HEAD names; None before the first seal."""
+    newest = await asyncio.to_thread(read_head, home)
+    return None if newest is None else await load_seal(home, newest)
 
 
 def home_relative_to_root(root: Path, home: Path) -> PurePosixPath:
@@ -250,12 +334,13 @@ def object_store(home: Path) -> ObjectStore:
 
 def unsealed_paths(inside: PurePosixPath) -> list[str]:
     """The paths of the home that no seal's tree lists: the store, which
-    is reached by hash, the scratch space, and the cache, which is derived
-    data. `inside` is the home relative to the data root."""
+    is reached by hash, the scratch space, and the state, HEAD and the
+    cache, which no seal is about. `inside` is the home relative to the
+    data root."""
     return [
         str(inside / OBJECTS_DIR),
         str(inside / VAR_DIR),
-        str(inside / CACHE_FILE),
+        str(inside / STATE_DIR),
     ]
 
 
@@ -328,13 +413,13 @@ async def create_seal(
     store = object_store(home)
     await store.clear_scratch()
     manifest = await scan_files(
-        root, [*exclude, *unsealed_paths(inside)], home / CACHE_FILE
+        root, [*exclude, *unsealed_paths(inside)], cache_file(home)
     )
     await copy_files_into_store(store, root, manifest)
     top = await tree.write_tree(store, manifest)
     before = await latest_seal(home)
     seal_id = 1 if before is None else before.id + 1
-    previous = None if before is None else before.root
+    previous = None if before is None else PreviousSeal(before.id, before.root)
     record = SealRecord(seal_id, now, top, previous, tuple(named))
     seal = await asyncio.to_thread(_write_seal_record, home, record)
     proofs: dict[str, ProofStatus] = {}
@@ -353,6 +438,10 @@ async def create_seal(
         raise VaultError(
             f"seal {seal_id}: no authority accepted it: {'; '.join(failures)}"
         )
+    # HEAD last: a seal is complete exactly when HEAD names it or a later
+    # one, so a crash before this line leaves a directory beyond HEAD,
+    # which verification reports as a seal that did not complete.
+    await asyncio.to_thread(_write_head, home, seal.id)
     return SealStatus(seal, proofs)
 
 

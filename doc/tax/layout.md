@@ -175,7 +175,7 @@ exist.
 
 A seal's tree lists every regular file under the data root except the
 vault's object store, whose blobs the seal commits to by hash instead,
-the vault's scratch space and stat cache, `.taxignore` and the paths it
+the vault's scratch space and state, `.taxignore` and the paths it
 names, `.tax/var/`, `.tax/env/`, and the seal's own directory, which the
 next seal is the first to cover. The vault's side of this is in
 `doc/vault/layout.md`.
