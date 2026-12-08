@@ -7,6 +7,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from taxtool import VERSION
+from taxtool.authority import (
+    OPTIONS_BY_TYPE,
+    AuthorityOptions,
+    add_authority,
+    describe_authority,
+    list_authorities,
+    remove_authority,
+    set_authority_enabled,
+)
 from taxtool.business import (
     ENV_DIR,
     LOGS_DIR,
@@ -143,6 +152,36 @@ def build_parser() -> argparse.ArgumentParser:
     abandon.add_argument("seal", type=int, metavar="SEAL")
     abandon.add_argument("authority", metavar="AUTHORITY")
     abandon.add_argument("--why", required=True, metavar="TEXT")
+    authority = commands.add_parser(
+        "authority", help="the authorities that sign the seals"
+    )
+    actions = authority.add_subparsers(
+        dest="action", metavar="ACTION", required=True
+    )
+    actions.add_parser("list", help="every authority with its settings")
+    add_authority = actions.add_parser("add", help="a new authority")
+    add_authority.add_argument("name", metavar="NAME")
+    add_authority.add_argument(
+        "--type", required=True, choices=sorted(OPTIONS_BY_TYPE), metavar="TYPE"
+    )
+    add_authority.add_argument("--url", metavar="URL", help="rfc3161")
+    add_authority.add_argument(
+        "--chain", type=Path, metavar="FILE", help="rfc3161: certificate chain"
+    )
+    add_authority.add_argument(
+        "--calendar", metavar="URL", help="opentimestamps"
+    )
+    add_authority.add_argument(
+        "--explorer", metavar="URL", help="opentimestamps: block headers"
+    )
+    for action, help_text in (
+        ("enable", "ask this authority at the next seals"),
+        ("disable", "stop asking this authority; its proofs stay"),
+        ("rm", "delete the directory; its proofs stay verifiable"),
+    ):
+        actions.add_parser(action, help=help_text).add_argument(
+            "name", metavar="NAME"
+        )
     return parser
 
 
@@ -343,7 +382,34 @@ async def _run(args: argparse.Namespace) -> int:
             await _reset(args.paths)
         case "seal":
             await _seal(args)
+        case "authority":
+            await _authority(args)
     return 0
+
+
+async def _authority(args: argparse.Namespace) -> None:
+    root = find_business_dir(Path.cwd())
+    match args.action:
+        case "list":
+            for configured in await list_authorities(root):
+                print(describe_authority(configured))
+        case "add":
+            options = AuthorityOptions(
+                args.url,
+                None if args.chain is None else Path.cwd() / args.chain,
+                args.calendar,
+                args.explorer,
+            )
+            added = await add_authority(root, args.name, args.type, options)
+            print(f"Added {describe_authority(added)}")
+        case "enable" | "disable":
+            changed = await set_authority_enabled(
+                root, args.name, args.action == "enable"
+            )
+            print(f"Now {describe_authority(changed)}")
+        case "rm":
+            await remove_authority(root, args.name)
+            print(f"Removed the authority {args.name}; its proofs stay.")
 
 
 async def _seal(args: argparse.Namespace) -> None:

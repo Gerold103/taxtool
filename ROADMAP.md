@@ -71,12 +71,11 @@ and nobody re-derives them. `doc/risks.md` holds what they prove.
 
 ## Phase 1: records and seals
 - `check` with its logs, stage, vault and seal checks; `reset --hard`;
-  `authority` over the vault's authority directories; and `log`, the
-  walk over the seals with the proof states, the events and the changed
-  paths of each. The log a seal covers is found as the one new file
-  under `.tax/logs/` in the tree diff against the previous seal; tags on
-  a seal record, key-value pairs the application could read back, were
-  considered for this and not needed.
+  and `log`, the walk over the seals with the proof states, the events
+  and the changed paths of each. The log a seal covers is found as the
+  one new file under `.tax/logs/` in the tree diff against the previous
+  seal; tags on a seal record, key-value pairs the application could read
+  back, were considered for this and not needed.
 - Entries of five kinds, document, invoice, payment, conversion and
   asset, each with files and a comment, payments categorised by the
   names in `.tax/law/`, classified through a stage that `seal` turns into

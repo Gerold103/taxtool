@@ -322,3 +322,39 @@ async def test_seal_commands_print_the_seal_and_its_proofs(
         "Seal 2: local complete",
         "Seal 3: local complete",
     ]
+
+
+async def test_authority_commands_print_what_they_did(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "biz"
+    assert await main(["init", str(root)]) == 0
+    monkeypatch.chdir(root)
+    capsys.readouterr()
+    assert await main(["authority", "list"]) == 0
+    assert capsys.readouterr().out == "local: local-hmac-sha256, enabled\n"
+    ots = ["--calendar", "https://c.example", "--explorer", "https://e.example"]
+    assert (
+        await main(
+            ["authority", "add", "ots", "--type", "opentimestamps", *ots]
+        )
+        == 0
+    )
+    assert capsys.readouterr().out == (
+        "Added ots: opentimestamps, enabled, calendar: https://c.example, "
+        "explorer: https://e.example\n"
+    )
+    assert await main(["authority", "add", "x", "--type", "rfc3161"]) == 1
+    assert "--url is needed" in capsys.readouterr().err
+    assert await main(["authority", "disable", "ots"]) == 0
+    assert capsys.readouterr().out.startswith(
+        "Now ots: opentimestamps, disabled"
+    )
+    assert await main(["authority", "rm", "ots"]) == 0
+    assert capsys.readouterr().out == (
+        "Removed the authority ots; its proofs stay.\n"
+    )
+    assert await main(["authority", "rm", "ots"]) == 1
+    assert "no directory" in capsys.readouterr().err

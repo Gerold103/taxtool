@@ -306,6 +306,7 @@ validation against the business rules are in `ROADMAP.md`.
 
 ## Authorities
 
+    tax authority list
     tax authority add NAME --type local-hmac-sha256
     tax authority add NAME --type rfc3161 --url URL --chain FILE
     tax authority add NAME --type opentimestamps --calendar URL
@@ -314,8 +315,11 @@ validation against the business rules are in `ROADMAP.md`.
     tax authority enable NAME
     tax authority rm NAME
 
-`add` creates `.tax/.vault/authorities/NAME/` with `authority.yaml` and
-the material, generating the key for `local-hmac-sha256` and copying the
-chain file for `rfc3161`. `disable` and `enable` set the flag. `rm`
-deletes the directory; the next seal records it as an authority removed,
-and the proofs it made stay verifiable from the seals' trees.
+`list` prints every authority by name with its type, whether it is
+enabled, and its settings. `add` creates `.tax/.vault/authorities/NAME/`
+with `authority.yaml` and the material, generating the key for
+`local-hmac-sha256` and copying the chain file for `rfc3161`; an option
+the type does not take, or one it needs and did not get, is refused by
+name. `disable` and `enable` set the flag. `rm` deletes the directory;
+the next seal records it as an authority removed, and the proofs it made
+stay verifiable from the seals' trees.
