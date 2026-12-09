@@ -1,121 +1,96 @@
 # Roadmap
 
-## Agreed design
-
-Decisions taken in discussion, recorded here so that code follows them
-and nobody re-derives them. `doc/risks.md` holds what they prove.
-
-- The data directory holds `.tax/`, owned by taxtool, next to the user's
-  files. Inside it, `.tax/.vault/` is owned by the vault: the object
-  store, seals and proofs, the authorities' configuration and material,
-  the stat cache. The vault receives the data root and its own home
-  directory as parameters and knows neither the name `.tax` nor taxes.
-- A seal covers every file under the data root, `.tax/` included, except
-  the vault's object store, scratch space and stat cache, `.tax/var/`,
-  `.tax/env/`, and `.taxignore` with the paths it lists. Earlier
-  seals are ordinary files to the next seal, so a completed proof, an
-  abandoned proof or a changed config shows up as a change the next seal
-  records. Each seal names the previous seal's root hash, forming one
-  chain, and names the authorities it attempted, so that a missing proof
-  is a finding and not an unknown.
-- A seal records the data root as tree objects, git's model: one YAML
-  listing per directory, each entry naming a file or a child listing by
-  digest, stored in the object store. The seal names the root listing's
-  digest. Every seal therefore describes the complete data root and
-  verifies on its own, while an unchanged subtree is one object shared
-  by every seal since it last changed. A full manifest per seal was
-  rejected for size, and a list of changes per seal because it puts each
-  file's hash in exactly one seal, where one lost record hides an
-  alteration. Deduplication lives in the store, below the proof, so the
-  storage encoding can change later without touching any seal.
-- There is one object store, `.tax/.vault/objects/`, holding the bytes
-  of every file a seal lists and the tree objects that list them, so the
-  store is a full copy of the business directory plus every past version
-  of a changed file, deduplicated by hash. Its contents are reached by
-  hash from the seals' trees, which is why the scan excludes it. Nothing
-  in it is deleted before phase 2, where `gc` keeps whatever any seal's
-  tree still reaches. Refs, names pinning blobs, were considered and
-  dropped: an event's path plus the covering seal's tree is the same
-  binding, and the tree pins the bytes.
-- Phase 2 builds on the trees: `checkout` rebuilds the data root as it
-  was at a seal from the trees and the store, as `reset --hard` already
-  does in place for the last seal, which Phase 1 needed as the way out
-  of the failure state. `diff` shows the content
-  difference between two
-  seals, or a seal and the working tree: line by line for text files
-  such as logs and config, by hash and size for documents, not merely
-  which paths changed and what event that is. `archive` and `expire`
-  work per subtree, and `export` can hand over a subtree with the
-  listings on its path to the root as a self-contained proof of that
-  subtree.
-- The vault reports the difference since the last seal as events: the
-  specific ones it recognises in its own files, such as a proof
-  completed, a proof abandoned, a seal tampered, a seal removed, the
-  chain extended or cut, and the generic file added, changed or deleted
-  for everything else. taxtool interprets them, for example a changed
-  master file, and chooses the wording of `status`.
-- Sealing attempts at least one configured authority and requires none
-  to be complete: a Bitcoin-anchored proof is Pending for hours. A
-  pending proof is completed later, for one chosen seal or for all. A
-  proof whose authority has died is abandoned explicitly, which writes a
-  marker file next to it; nothing in a proof directory is ever rewritten.
-- The local HMAC authority is the fully offline authority and is
-  configurable by users like any other; it proves nothing to third
-  parties. RFC 3161 supplies the precise time, OpenTimestamps the
-  "existed no later than this block" bound. Both are wanted on a seal.
-- `init` makes seal 1 over `.tax/` alone, so that the books start from
-  a sealed baseline and nothing taxtool wrote needs classifying, while
-  the owner's files already in the directory stay changes to classify;
-  there is therefore always a newest seal, and no seal is an error.
-  `status` is offline and reports a proof's state from the files in its
-  directory without verifying it; verification is `check`'s.
+What is left to build, by phase, and the decisions the design documents
+cannot hold: what was rejected and why. The design itself is written as
+if the system existed, in `doc/vault/layout.md` for the vault's home,
+`doc/tax/` for the business directory, its entries and its commands, and
+`doc/risks.md` for what a seal proves. Each item below is one or more
+commits; an item leaves this file when it lands.
 
 ## Phase 1: records and seals
-- `check logs`, and `log`, the walk over the seals with the proof
-  states, the events and the changed paths of each. The log a seal
-  covers is found as the one new file under `.tax/logs/` in the tree diff
-  against the previous seal; tags on a seal record, key-value pairs the
-  application could read back, were considered for this and not needed.
+
+- The store as the archive of the seals. `seals/` keeps the newest seal,
+  whose proofs no tree covers yet, and every older seal that still has a
+  pending proof, since a proof is finished by adding files next to it;
+  after a seal is complete, every other directory whose proofs are all
+  complete or abandoned, by the file phases, is removed, its bytes being
+  in the store and listed by the tree just written. An older seal is read
+  from the store: its record by the hash the next record's `previous`
+  names, its proofs by the paths the next tree lists. Every walk goes
+  from HEAD down the previous links; a missing directory of an old seal
+  is no finding. Why: every tree lists `seals/`, so one directory per
+  seal grows that listing with every seal and stores it again at every
+  seal, quadratic over the life of the books, and keeps a second copy of
+  each record and proof.
+- One terminal formatter for every command: segments separated by blank
+  lines, headings, one colour palette, green for added and complete,
+  yellow for changed and pending, red for deleted, failed and findings,
+  cyan for moved, dim for abandoned and paths. Colour only when stdout
+  is a terminal, never with `NO_COLOR`, overridden by
+  `--color=auto|always|never`.
+- `log`: a stream from HEAD down the chain, one seal at a time, never the
+  whole history in memory, into `$PAGER`, `less -FRX` by default, when
+  stdout is a terminal, so the walk pauses when the pager's pipe is full
+  and ends when the pager is quit; `--no-pager` prints directly. Per seal
+  the proof phases, the log it covers, found as the added file under
+  `.tax/logs/` in the tree diff against the seal before, the vault's own
+  events in that diff, `--files` for every changed path, PATH for one
+  path's history, `--only-pending` for the seals `seal complete` and
+  `seal abandon` act on.
+- `check logs`: every sealed log parses and holds events of known types
+  with the required fields; every id and category resolves; every entry
+  name refers to an entry that exists and is not removed; no name added
+  twice without a removal between; no amendment of a missing entry;
+  every file an entry names listed by the seal covering the log.
 - Entries of five kinds, document, invoice, payment, conversion and
   asset, each with files and a comment, payments categorised by the
-  names in `.tax/law/`, classified through a stage that `seal` turns into
-  the events of one log file per seal, every change classified before it
-  is sealed by the verb the kind of change calls for: `add` of each
-  kind, from options or from a parameter file; `amend` of an entry's
-  files; `rm` of an entry; and `list`, `show`, `export`, and `fifo` for
-  the currency lots; see `doc/tax/entries.md` and `doc/tax/cli.md`. The
-  plain-file verbs, `amend log` and `reset` exist. No
-  period directories: periods are date ranges over the logs, and the
-  FIFO ledger is replayed from them.
+  names in `.tax/law/`: `add` of each kind, from options or from a
+  parameter file; `amend` of an entry's files; `rm` of an entry; `list`,
+  `show`, `export`; and `fifo` for the currency lots. One table of kinds
+  with their fields, from which the options, the templates, the
+  validation and the events derive, so a sixth kind is one table row.
+  See `doc/tax/entries.md` and `doc/tax/cli.md`.
 
 ## Phase 2: hand-over and housekeeping
+
 - `export csv` in the consultant's two-table layout; `export euer`;
   `export fifo`.
 - `export gobd`: CSV plus `index.xml` validated against the GDPdU DTD.
-- `checkpoint`, `archive`, `expire`, `gc`, `checkout`, `diff`.
+- `checkout` of the data root as it was at a seal, into a separate
+  directory; `diff` between two seals or a seal and the working tree,
+  line by line for text, by hash and size for documents, with colour
+  like git's; `checkpoint`, `archive` and `expire` per subtree, `expire`
+  removing a seal past its retention with everything only it reaches;
+  `gc` keeping every blob some seal's tree still reaches.
 - `seal collect`, `seal attach`.
+- `aiohttp` imported where it is used, if the start-up time, a third of
+  which it is, ever matters.
 
 ## Phase 3: e-invoices
+
 - `invoice render --from-yaml FILE --to-xrechnung PATH`: from a parameter
   file and the master data, produce the structured XML; then `--to-pdf`
   for the human PDF (ZUGFeRD as PDF/A-3 with the XML embedded); then
   `add invoice --issued` with the same options, rendering and recording
   at once.
 - Validate locally before storing: schema plus the German business rules
-  (Schematron). Candidates: Mustangproject CLI for generation and validation,
-  or the KoSIT validator for validation only. Both need a Java runtime, which
-  becomes an optional dependency of this phase only. Pure-Python libraries
-  (factur-x, drafthorse) can generate but validate against the schema only.
-- Store PDF, XML and the text sidecar side by side under `docs/invoices/`, each
-  registered as a `document` event and all referenced from the `invoice` event.
-  The XML is the legal original for a recipient under the e-invoice obligation
-  and must be kept byte-identical.
-- Receiving side: `doc add` recognises an incoming XRechnung or ZUGFeRD file,
-  validates it, extracts its text into the sidecar.
+  (Schematron). Candidates: Mustangproject CLI for generation and
+  validation, or the KoSIT validator for validation only. Both need a
+  Java runtime, which becomes an optional dependency of this phase only.
+  Pure-Python libraries (factur-x, drafthorse) can generate but validate
+  against the schema only.
+- Store PDF, XML and the text sidecar side by side, each a file of the
+  invoice entry. The XML is the legal original for a recipient under the
+  e-invoice obligation and must be kept byte-identical.
+- Receiving side: `add invoice --received` recognises an incoming
+  XRechnung or ZUGFeRD file, validates it, extracts its text into the
+  sidecar.
 
 ## Later
+
 - Textual terminal UI over the same library functions.
-- Rate fetching (`rate SOURCE DATE`) with evidence files saved automatically.
+- Rate fetching (`rate SOURCE DATE`) with evidence files saved
+  automatically.
 - A snapshot at a year's start: the assets still held with the payments
   and documents that name them, and the open FIFO lots, so that a year's
   computation starts from the snapshot instead of the first log. It
@@ -123,3 +98,31 @@ and nobody re-derives them. `doc/risks.md` holds what they prove.
   Reading every log once a year is accepted until a business measures it
   slow.
 - `verify --backup PATH` and `backup --check`.
+- Recovering a lost `state/HEAD` from the seal directories and the chain,
+  which is a critical error until then.
+
+## Rejected
+
+Alternatives considered and dropped, so that nobody re-derives them.
+
+- A full manifest per seal, for size, and a list of changes per seal,
+  because it puts each file's hash in exactly one seal, where one lost
+  record hides an alteration. Tree objects, git's model, took their
+  place; deduplication lives in the store below the proof, so the
+  storage encoding can change without touching a seal.
+- Refs, names pinning blobs: an event's path plus the covering seal's
+  tree is the same binding, and the tree pins the bytes.
+- Tags on a seal record, key-value pairs the application could read
+  back, for finding the log a seal covers: the tree diff finds it.
+- Sharding `seals/` by thousands against the growing listing: bounds it
+  but keeps the duplicates and the directory checks; the store as the
+  archive is the smaller layout.
+- `check stage`: `status` reports a staged file changed since staging and
+  `seal` refuses it.
+- Period directories under `.tax/`: periods are date ranges over the
+  logs, and the FIFO ledger is replayed from them.
+- Treating taxtool's own files as exempt from classification: it would
+  break the rule that an edited master file is amended. `init` seals
+  `.tax/` alone instead, as the baseline.
+- Reading the stat cache or HEAD from the seal directories at each run:
+  the vault's state is its own under `state/`, and no seal lists it.
