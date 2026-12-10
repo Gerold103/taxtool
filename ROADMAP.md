@@ -9,19 +9,15 @@ commits; an item leaves this file when it lands.
 
 ## Phase 1: records and seals
 
-- The store as the archive of the seals. `seals/` keeps the newest seal,
-  whose proofs no tree covers yet, and every older seal that still has a
-  pending proof, since a proof is finished by adding files next to it;
-  after a seal is complete, every other directory whose proofs are all
-  complete or abandoned, by the file phases, is removed, its bytes being
-  in the store and listed by the tree just written. An older seal is read
-  from the store: its record by the hash the next record's `previous`
-  names, its proofs by the paths the next tree lists. Every walk goes
-  from HEAD down the previous links; a missing directory of an old seal
-  is no finding. Why: every tree lists `seals/`, so one directory per
-  seal grows that listing with every seal and stores it again at every
-  seal, quadratic over the life of the books, and keeps a second copy of
-  each record and proof.
+- `state/state.yaml` in place of `state/HEAD`: `head`, the newest seal's
+  name, and `pending`, the names of the seals with a proof still pending,
+  written together as the last step of sealing and rewritten by `seal
+  complete` and `seal abandon`, so that the pending seals are found
+  without listing `seals/`. The file always exists once seal 1 does;
+  missing or malformed it is a critical error that nothing recovers, and
+  the layout document says how to restore it by hand. `check` reports a
+  pending list that disagrees with the directories. Status shows how many
+  seals are pending.
 - One terminal formatter for every command: segments separated by blank
   lines, headings, one colour palette, green for added and complete,
   yellow for changed and pending, red for deleted, failed and findings,
@@ -114,9 +110,25 @@ Alternatives considered and dropped, so that nobody re-derives them.
   tree is the same binding, and the tree pins the bytes.
 - Tags on a seal record, key-value pairs the application could read
   back, for finding the log a seal covers: the tree diff finds it.
-- Sharding `seals/` by thousands against the growing listing: bounds it
-  but keeps the duplicates and the directory checks; the store as the
-  archive is the smaller layout.
+- Listing `seals/` in the trees, so that the newest seal covers every
+  older record and proof: one directory per seal grows every tree's
+  listing of `seals/` with every seal, quadratic over the life of the
+  books, for a protection the chain of records already gives. The seals
+  are an unsealed path; each record lists the proof files of the seal
+  before it instead, which is the whole of re-stamping.
+- Sharding `seals/` by thousands against the growing listing: bounds the
+  listing but keeps it in every tree.
+- The store as the archive of the seals, with `seals/` holding only the
+  newest seal and the pending ones and older directories removed after
+  the next seal lists them: it made the store the only holder of old
+  records and proofs, needed an index under `state/` to find an old
+  seal's final state without a linear walk, and asked the auditor to
+  extract proofs from the store by hash instead of opening a directory.
+- A general covering rule, each record naming a tree object per seal
+  directory whose proofs were still open: the one list of the previous
+  seal's proof files covers the only authority type that ages, since an
+  RFC 3161 token is complete when the next seal lists it, and the type
+  that completes later, OpenTimestamps, does not age.
 - `check stage`: `status` reports a staged file changed since staging and
   `seal` refuses it.
 - Period directories under `.tax/`: periods are date ranges over the

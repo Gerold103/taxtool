@@ -59,10 +59,10 @@ the staged entries with their files, the staged removals, amendments and
 plain files, the files staged but changed since, the unclassified
 changes with the vault's kind of change, added, changed, deleted or
 moved, which says whether `add`, `amend` or `rm` classifies it, and the
-vault's own events since the last seal, a proof completed or an
-authority added. The command fails only in the failure state and when
-the newest seal cannot be read; a broken authority directory shows in
-the proof phases.
+vault's own events since the last seal, an authority added, changed or
+removed. The command fails only in the failure state and when the newest
+seal cannot be read; a broken authority directory shows in the proof
+phases.
 
     tax add document   FILES [--asset ENTRY] [--comment TEXT] [--name NAME]
     tax add invoice    --issued | --received --number N --date D
@@ -269,7 +269,7 @@ as the last event of the entry fixed them.
 Prints the seals from the newest back, as git prints commits: for each
 its id, its time, every authority with its proof complete, pending or
 abandoned, the events of the log the seal covers and the vault's own
-events it recorded, a proof completed or an authority added. The log
+events it recorded, an authority added, changed or removed. The log
 needs no index to be found: it is the one file under `.tax/logs/` that
 is new in the seal's tree against the previous seal's, and the walk that
 finds it descends only into the listings whose digest differs, four for

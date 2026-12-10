@@ -300,8 +300,8 @@ file`. `tax add` refuses a changed file, because what changed was
 something before, an entry's evidence or a master file, and is amended
 as that; the owner who means a new entry anyway can remove and add, and
 the tool does not try to prevent what a cooperating owner would not do.
-The vault's own events, such as a proof completed or an authority
-added, are not the owner's changes and need no classification.
+The vault's own events, an authority added, changed or removed, are not
+the owner's changes and need no classification.
 
 The classifications are the stage, whose state on disk is
 `.tax/var/stage.yaml`: `tax add`, `tax rm` and `tax amend` read it, add

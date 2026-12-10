@@ -2,20 +2,20 @@
 the whole history still holds.
 
 `changes_since_newest` compares the working tree with the newest seal's
-tree and reports the difference as events, verifying nothing. The newest
-seal's own directory is left out of the comparison,
-as git leaves the HEAD commit out of `git status`: its record and proofs
-are the seal, not changes to it. No tree covers that directory yet, so
-the newest seal is protected by its proofs alone, and tampering with its
-record shows as proofs that no longer match. Every older seal is covered
-by the next seal's tree, so a change to one of those is an event.
+tree and reports the difference as events, verifying nothing. The seals
+are in no tree, so a change to a seal directory is never an event; it is
+a finding of verification, which is where tampering with a record or a
+proof belongs: a record is protected by its proofs and by the hash the
+next record names, a proof file by the authority's verification and by
+the list the next record carries.
 
 `verify_history` does the same and then checks every seal: the record is
 readable and names the id of its directory, the chain of previous root
-hashes is unbroken from the first seal, the tree objects are present and
-intact, every blob a tree lists is present and hashes to its name, and
-the proofs verify offline. Problems with the seals as a whole are
-findings; what each authority says is a status per proof.
+hashes is unbroken from the first seal, every proof file a record lists
+for the seal before it is there with that hash, the tree objects are
+present and intact, every blob a tree lists is present and hashes to its
+name, and the proofs verify offline. Problems with the seals as a whole
+are findings; what each authority says is a status per proof.
 
 A proof is verified with the authority as the seal's own tree lists it,
 its config and material read through the store, so a rotated key or a
@@ -24,19 +24,19 @@ that made it. Nothing here reads the authorities directory.
 """
 
 import asyncio
-import contextlib
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from vault.authorities.config import load_sealed_authority
 from vault.errors import VaultError
-from vault.events import SEALS_DIR, Event, classify_changes
+from vault.events import Event, classify_changes
 from vault.hashing import Digest, digest_file
 from vault.manifest import Manifest
 from vault.objects import ObjectStore
 from vault.scan import compare_manifests, scan_files
 from vault.seal import (
+    PROOF_DIR,
     Failed,
     ProofStatus,
     Seal,
@@ -50,7 +50,6 @@ from vault.seal import (
     proof_dir,
     read_abandoned_marker,
     read_head,
-    seal_ids,
     unsealed_paths,
 )
 
@@ -59,9 +58,10 @@ from vault.seal import (
 class Finding:
     """Something wrong with the seals as a whole, at one seal: a missing
     directory, an unreadable record, a broken chain link, a tree that
-    cannot be read from the store."""
+    cannot be read from the store. `seal_id` is None for a finding about
+    the vault itself, such as a missing HEAD."""
 
-    seal_id: int
+    seal_id: int | None
     what: str
 
 
@@ -82,16 +82,11 @@ async def _changes_since(
     exclude: Collection[str],
 ) -> list[Event]:
     """Events for what differs between the newest seal's tree and the
-    working tree, with the store, the scratch space, the cache and the
-    newest seal's own directory left out. Before the first seal every
-    file is new."""
+    working tree, with the home's unsealed paths left out. Before the
+    first seal every file is new."""
     inside = home_relative_to_root(root, home)
     left_out = [*exclude, *unsealed_paths(inside)]
-    if newest is None:
-        sealed = Manifest()
-    else:
-        left_out.append(str(inside / SEALS_DIR / newest.seal.dir.name))
-        sealed = newest.manifest
+    sealed = Manifest() if newest is None else newest.manifest
     current = await scan_files(root, left_out, cache_file(home))
     return classify_changes(compare_manifests(sealed, current), sealed, inside)
 
@@ -144,41 +139,33 @@ async def changes_since_newest(
     return newest, await _changes_since(root, home, with_tree, exclude)
 
 
-def _chain_findings(seal: Seal, before: Seal | None) -> list[Finding]:
-    """Whether `seal` names the seal before it by directory and by the
-    hash of its record, which is the chain link each record carries."""
-    previous = seal.record.previous
-    if seal.id == 1:
-        if previous is None:
-            return []
-        return [Finding(1, "the first seal names a previous seal")]
-    if previous is None:
-        return [Finding(seal.id, "names no previous seal")]
-    if before is None:
-        return [
-            Finding(
-                seal.id,
-                f"cannot check the chain: seal {seal.id - 1} is missing "
-                "or unreadable",
-            )
-        ]
+async def _listed_proof_findings(seal: Seal, before: Seal) -> list[Finding]:
+    """Whether every proof file `seal` lists for the seal before it is in
+    that seal's directory with the listed hash. A file the list lacks is
+    allowed, since a proof may complete after the next seal; a listed
+    file that is gone or altered is a finding at the seal it belongs to."""
+    assert seal.record.previous is not None
     findings = []
-    if previous.seal != before.id:
-        findings.append(
-            Finding(
-                seal.id,
-                f"names previous seal {previous.seal}, but follows seal "
-                f"{before.id}",
+    for path, digest in seal.record.previous.proofs.items():
+        file = before.dir / PROOF_DIR / path
+        if not file.is_file():
+            findings.append(
+                Finding(
+                    before.id,
+                    f"proof file {path} is missing, but seal {seal.id} "
+                    "lists it",
+                )
             )
-        )
-    if previous.sha256 != before.root:
-        findings.append(
-            Finding(
-                seal.id,
-                f"names previous root {previous.sha256!r}, but seal "
-                f"{before.id}'s record hashes to {before.root}",
+            continue
+        actual = await digest_file(file)
+        if actual != digest:
+            findings.append(
+                Finding(
+                    before.id,
+                    f"proof file {path} hashes to {actual.sha256}, but seal "
+                    f"{seal.id} lists it as {digest.sha256}",
+                )
             )
-        )
     return findings
 
 
@@ -227,51 +214,41 @@ async def _blob_findings(
 
 @dataclass
 class _Verifier:
-    """The state one pass over seals accumulates: the seals that loaded,
-    for the chain links; the blob results per hash, since an unchanged
-    file is the same blob in every seal; the findings and statuses; and
-    the newest seal whose tree could be read."""
+    """The state one walk down the chain accumulates: the blob results
+    per hash, since an unchanged file is the same blob in every seal; the
+    findings and statuses; and the newest seal whose tree could be
+    read, which is the first one met on the way down."""
 
     root: Path
     home: Path
     store: ObjectStore
-    present: list[int]
-    head: int | None = None
-    readable: dict[int, Seal] = field(default_factory=dict)
     blob_problems: dict[str, str | None] = field(default_factory=dict)
     findings: list[Finding] = field(default_factory=list)
     statuses: list[SealStatus] = field(default_factory=list)
     newest_with_tree: SealWithTree | None = None
 
-    async def verify(self, seal_id: int) -> None:
-        """Check one seal: its record, its chain link to the seal before
-        it when that one loaded, its tree, every blob the tree lists, and
-        its proofs with the sealed material."""
-        if seal_id not in self.present:
-            self.findings.append(
-                Finding(seal_id, "the seal directory is missing")
-            )
-            return
+    async def load(self, seal_id: int) -> Seal | None:
+        """The seal from its directory, or None with the finding."""
         try:
-            seal = await load_seal(self.home, seal_id)
+            return await load_seal(self.home, seal_id)
         except VaultError as error:
             self.findings.append(Finding(seal_id, str(error)))
-            return
-        self.readable[seal_id] = seal
-        self.findings.extend(
-            _chain_findings(seal, self.readable.get(seal_id - 1))
-        )
+            return None
+
+    async def verify(self, seal: Seal) -> None:
+        """Check one seal on its own: its tree, every blob the tree lists,
+        and its proofs with the sealed material."""
         try:
             with_tree = await seal.with_tree(self.store)
         except VaultError as error:
-            self.findings.append(Finding(seal_id, f"tree: {error}"))
+            self.findings.append(Finding(seal.id, f"tree: {error}"))
             self.statuses.append(
                 await _unverifiable_proofs(
                     seal, f"the seal's tree cannot be read: {error}"
                 )
             )
             return
-        if self.head is None or seal_id <= self.head:
+        if self.newest_with_tree is None:
             self.newest_with_tree = with_tree
         self.findings.extend(
             await _blob_findings(
@@ -282,40 +259,85 @@ class _Verifier:
             await verify_proofs(self.root, self.home, with_tree)
         )
 
+    async def before(self, seal: Seal) -> Seal | None:
+        """Follow the seal's `previous` link: the seal it names, loaded
+        and checked against the link, by name, by the hash of its record
+        and by its listed proof files. None where the chain ends or
+        cannot be followed, with the findings that say why."""
+        previous = seal.record.previous
+        if previous is None:
+            if seal.id != 1:
+                self.findings.append(Finding(seal.id, "names no previous seal"))
+            return None
+        if seal.id == 1:
+            self.findings.append(
+                Finding(1, "the first seal names a previous seal")
+            )
+            return None
+        if previous.seal >= seal.id:
+            self.findings.append(
+                Finding(
+                    seal.id,
+                    f"names previous seal {previous.seal}, which is not "
+                    "before it",
+                )
+            )
+            return None
+        if previous.seal != seal.id - 1:
+            self.findings.append(
+                Finding(
+                    seal.id,
+                    f"names previous seal {previous.seal}, but follows seal "
+                    f"{seal.id - 1}",
+                )
+            )
+        before = await self.load(previous.seal)
+        if before is None:
+            return None
+        if previous.sha256 != before.root:
+            self.findings.append(
+                Finding(
+                    seal.id,
+                    f"names previous root {previous.sha256!r}, but seal "
+                    f"{before.id}'s record hashes to {before.root}",
+                )
+            )
+        self.findings.extend(await _listed_proof_findings(seal, before))
+        return before
+
+    def report(self, events: list[Event]) -> Verification:
+        """The walk's result in seal order, oldest first, a finding about
+        the vault itself first of all."""
+        return Verification(
+            sorted(self.statuses, key=lambda s: s.seal.id),
+            sorted(self.findings, key=lambda f: f.seal_id or 0),
+            events,
+        )
+
 
 async def verify_history(
     root: Path, home: Path, exclude: Collection[str] = ()
 ) -> Verification:
-    """Check every seal and the chain between them, every blob the
-    seals' trees list, verify every proof offline, and report the
-    changes since the newest seal whose tree could be read."""
-    present = seal_ids(home)
-    highest = present[-1] if present else 0
-    verifier = _Verifier(root, home, object_store(home), present)
+    """Walk from HEAD down the chain of `previous` links, checking every
+    seal met, every link, every blob the seals' trees list and every
+    proof offline, and report the changes since the newest seal whose
+    tree could be read. Nothing lists `seals/`: a directory the chain
+    does not name is not seen, and one beyond HEAD is refused by the
+    next sealing."""
+    verifier = _Verifier(root, home, object_store(home))
     try:
-        verifier.head = await asyncio.to_thread(read_head, home)
+        head = await asyncio.to_thread(read_head, home)
     except VaultError as error:
-        verifier.findings.append(Finding(highest, str(error)))
-    for seal_id in range(1, highest + 1):
-        await verifier.verify(seal_id)
-    head = verifier.head
-    if head is not None and head not in present:
-        verifier.findings.append(
-            Finding(head, "HEAD names this seal, but it has no directory")
-        )
-    for seal_id in present:
-        if head is not None and seal_id > head:
-            verifier.findings.append(
-                Finding(
-                    seal_id,
-                    f"beyond HEAD, which names seal {head}: a seal that did "
-                    "not complete",
-                )
-            )
+        verifier.findings.append(Finding(None, str(error)))
+        head = None
+    seal = None if head is None else await verifier.load(head)
+    while seal is not None:
+        await verifier.verify(seal)
+        seal = await verifier.before(seal)
     events = await _changes_since(
         root, home, verifier.newest_with_tree, exclude
     )
-    return Verification(verifier.statuses, verifier.findings, events)
+    return verifier.report(events)
 
 
 @dataclass(frozen=True)
@@ -328,16 +350,13 @@ class SealVerification:
 
 
 async def verify_seal(root: Path, home: Path, seal_id: int) -> SealVerification:
-    """Check one seal as `verify_history` would: its record, its chain
-    link to the seal before it, its tree with every blob, and its
-    proofs."""
-    present = seal_ids(home)
-    verifier = _Verifier(root, home, object_store(home), present)
-    if seal_id - 1 in present:
-        # An unreadable seal before this one is the chain finding's to
-        # report; it is not this seal's finding.
-        with contextlib.suppress(VaultError):
-            verifier.readable[seal_id - 1] = await load_seal(home, seal_id - 1)
-    await verifier.verify(seal_id)
+    """Check one seal as `verify_history` would: its record, its tree
+    with every blob, its proofs, and its `previous` link to the seal
+    before it."""
+    verifier = _Verifier(root, home, object_store(home))
+    seal = await verifier.load(seal_id)
+    if seal is not None:
+        await verifier.verify(seal)
+        await verifier.before(seal)
     status = verifier.statuses[0] if verifier.statuses else None
-    return SealVerification(status, verifier.findings)
+    return SealVerification(status, verifier.report([]).findings)

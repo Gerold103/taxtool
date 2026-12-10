@@ -8,7 +8,7 @@ import yaml
 from support.business import seal_everything
 from support.seals import LATER, NOW
 from taxtool.business import init_business_dir, vault_home
-from taxtool.check import Finding, check_seal, check_vault
+from taxtool.check import check_seal, check_vault
 from vault.hashing import digest_bytes
 from vault.seal import object_store
 
@@ -69,6 +69,6 @@ async def test_a_lost_blob_is_found_at_every_seal_listing_it(
 
 
 async def test_a_missing_seal_is_a_finding(business: Path) -> None:
-    assert await check_seal(business, 3) == [
-        Finding("seal 3", "the seal directory is missing")
-    ]
+    [finding] = await check_seal(business, 3)
+    assert finding.where == "seal 3"
+    assert finding.what.startswith("seal 3: no record at ")

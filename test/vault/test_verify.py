@@ -1,6 +1,7 @@
 import os
 import shutil
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from vault.authorities.config import (
 )
 from vault.authorities.local_hmac import (
     KEY_FILE,
+    TOKEN_FILE,
     LocalHmacAuthority,
     generate_hmac_key,
 )
@@ -36,24 +38,19 @@ from vault.events import (
     FileChanged,
     FileDeleted,
     FileMoved,
-    ProofAbandoned,
-    ProofCompleted,
-    ProofTampered,
-    SealAdded,
-    SealRemoved,
-    SealTampered,
 )
 from vault.hashing import digest_bytes
+from vault.manifest import Manifest
 from vault.seal import (
     VAR_DIR,
     Failed,
-    PreviousSeal,
     Seal,
     abandon_proof,
     complete_proofs,
     create_seal,
     head_file,
     object_store,
+    proof_dir,
 )
 from vault.tree import read_tree
 from vault.verify import (
@@ -169,7 +166,7 @@ async def test_status_reports_authorities_by_directory(
     ]
 
 
-async def test_status_reports_an_older_seals_proof_completed(
+async def test_an_older_seals_proof_completed_later_is_no_event_and_holds(
     root: Path,
     home: Path,
     local_authority: LocalHmacAuthority,
@@ -177,20 +174,28 @@ async def test_status_reports_an_older_seals_proof_completed(
     calendar: LocalCalendar,
     explorer: LocalExplorer,
 ) -> None:
+    """Completing adds files the next record does not list; the list
+    allows that, and the proof verifies as complete."""
     await create_seal(root, home, [local_authority, ots_authority], NOW)
-    await create_seal(root, home, [local_authority], LATER)
-    _, events = await changes_since_newest(root, home)
-    assert events == []
-
+    second = await create_seal(root, home, [local_authority], LATER)
+    assert second.seal.record.previous is not None
+    assert set(second.seal.record.previous.proofs) == {
+        "local/token.yaml",
+        "ots/stamp.yaml",
+        "ots/root.pending.ots",
+    }
     explorer.headers[HEIGHT] = calendar.mine(HEIGHT, MINED)
     await complete_proofs(home, [local_authority, ots_authority], 1)
     newest, events = await changes_since_newest(root, home)
-    assert events == [ProofCompleted(1, "ots")]
+    assert events == []
     assert newest is not None
     assert newest.id == 2
+    verification = await verify_history(root, home)
+    assert verification.findings == []
+    assert verification.seals[0].proofs["ots"] == Complete(MINED)
 
 
-async def test_status_reports_an_older_seals_proof_abandoned(
+async def test_an_older_seals_proof_abandoned_later_is_no_event(
     root: Path,
     home: Path,
     local_authority: LocalHmacAuthority,
@@ -198,9 +203,12 @@ async def test_status_reports_an_older_seals_proof_abandoned(
 ) -> None:
     await create_seal(root, home, [local_authority, ots_authority], NOW)
     await create_seal(root, home, [local_authority], LATER)
-    await abandon_proof(home, 1, "ots", LATER, "calendar gone")
+    abandoned = await abandon_proof(home, 1, "ots", LATER, "calendar gone")
     _, events = await changes_since_newest(root, home)
-    assert events == [ProofAbandoned(1, "ots")]
+    assert events == []
+    verification = await verify_history(root, home)
+    assert verification.findings == []
+    assert verification.seals[0].proofs["ots"] == abandoned
 
 
 async def test_history_reports_the_newest_seals_pending_proof(
@@ -226,16 +234,6 @@ async def test_history_catches_a_rewritten_newest_record(
     assert isinstance(failed, Failed)
     assert "is for hash" in failed.why
     assert verification.events == []
-
-
-async def test_status_catches_a_rewritten_older_record(
-    root: Path, home: Path, local_authority: LocalHmacAuthority
-) -> None:
-    first = await create_seal(root, home, [local_authority], NOW)
-    await create_seal(root, home, [local_authority], LATER)
-    rewrite_record(first.seal, time=LATER.isoformat())
-    _, events = await changes_since_newest(root, home)
-    assert events == [SealTampered(1)]
 
 
 async def test_status_fails_loudly_on_an_unreadable_newest_tree(
@@ -283,10 +281,11 @@ async def test_history_reports_a_broken_chain_link(
     assert finding.seal_id == 2
     assert f"names previous root '{first.seal.root}'" in finding.what
     assert "seal 1's record hashes to" in finding.what
-    assert second.seal.record.previous == PreviousSeal(1, first.seal.root)
+    assert second.seal.record.previous is not None
+    assert second.seal.record.previous.sha256 == first.seal.root
     assert isinstance(verification.seals[0].proofs["local"], Failed)
     assert verification.seals[1].proofs == {"local": Complete(LATER)}
-    assert verification.events == [SealTampered(1)]
+    assert verification.events == []
 
 
 async def test_history_reports_a_first_seal_with_a_previous(
@@ -294,7 +293,8 @@ async def test_history_reports_a_first_seal_with_a_previous(
 ) -> None:
     created = await create_seal(root, home, [local_authority], NOW)
     rewrite_record(
-        created.seal, previous={"seal": "000005", "sha256": PREVIOUS}
+        created.seal,
+        previous={"seal": "000005", "sha256": PREVIOUS, "proofs": {}},
     )
     verification = await verify_history(root, home)
     assert verification.findings == [
@@ -309,22 +309,19 @@ async def test_history_reports_a_missing_seal(
     await create_seal(root, home, [local_authority], LATER)
     shutil.rmtree(first.seal.dir)
     verification = await verify_history(root, home)
-    assert verification.findings == [
-        Finding(1, "the seal directory is missing"),
-        Finding(2, "cannot check the chain: seal 1 is missing or unreadable"),
-    ]
+    [finding] = verification.findings
+    assert finding.seal_id == 1
+    assert finding.what.startswith("seal 1: no record at ")
     assert [s.seal.id for s in verification.seals] == [2]
-    assert verification.events == [
-        ProofTampered(
-            1, "local", ".app/.vault/seals/000001/proof/local/token.yaml"
-        ),
-        SealRemoved(1),
-    ]
+    assert verification.events == []
 
 
-async def test_a_seal_beyond_head_did_not_complete(
+async def test_a_seal_beyond_head_is_not_seen_by_the_walk(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
+    """The walk goes from HEAD down and lists nothing, so a directory
+    beyond HEAD is not checked; the next sealing refuses its name, and
+    `check seal` on it is the owner's move."""
     await create_seal(root, home, [local_authority], NOW)
     append_to_log(root)
     await create_seal(root, home, [local_authority], LATER)
@@ -332,15 +329,15 @@ async def test_a_seal_beyond_head_did_not_complete(
     newest, events = await changes_since_newest(root, home)
     assert newest is not None
     assert newest.id == 1
-    assert SealAdded(2) in events
+    assert events == [FileChanged("log/l.yaml")]
     verification = await verify_history(root, home)
-    assert verification.findings == [
-        Finding(
-            2, "beyond HEAD, which names seal 1: a seal that did not complete"
-        )
-    ]
-    assert [s.seal.id for s in verification.seals] == [1, 2]
-    assert SealAdded(2) in verification.events
+    assert verification.findings == []
+    assert [s.seal.id for s in verification.seals] == [1]
+    assert verification.events == [FileChanged("log/l.yaml")]
+    checked = await verify_seal(root, home, 2)
+    assert checked.findings == []
+    assert checked.status is not None
+    assert checked.status.proofs == {"local": Complete(LATER)}
 
 
 async def test_a_lost_or_wrong_head_is_a_finding_and_an_error(
@@ -349,16 +346,18 @@ async def test_a_lost_or_wrong_head_is_a_finding_and_an_error(
     await create_seal(root, home, [local_authority], NOW)
     head_file(home).write_text("000007\n")
     verification = await verify_history(root, home)
-    assert verification.findings == [
-        Finding(7, "HEAD names this seal, but it has no directory")
-    ]
+    [finding] = verification.findings
+    assert finding.seal_id == 7
+    assert finding.what.startswith("seal 7: no record at ")
+    assert verification.seals == []
     with pytest.raises(VaultError, match="no record"):
         await changes_since_newest(root, home)
     head_file(home).unlink()
     verification = await verify_history(root, home)
     [finding] = verification.findings
-    assert finding.seal_id == 1
+    assert finding.seal_id is None
     assert "HEAD is missing: the newest seal is unknown" in finding.what
+    assert verification.seals == []
     with pytest.raises(VaultError, match="HEAD is missing"):
         await changes_since_newest(root, home)
     with pytest.raises(VaultError, match="HEAD is missing"):
@@ -368,18 +367,33 @@ async def test_a_lost_or_wrong_head_is_a_finding_and_an_error(
 async def test_a_wrong_previous_name_is_a_chain_finding(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
+    """The walk follows the link as written, so a seal the links skip
+    is not checked; the finding is at the link."""
     first = await create_seal(root, home, [local_authority], NOW)
-    second = await create_seal(root, home, [local_authority], LATER)
+    await create_seal(root, home, [local_authority], LATER)
+    third = await create_seal(root, home, [local_authority], LATER)
     rewrite_record(
-        second.seal, previous={"seal": "000009", "sha256": first.seal.root}
+        third.seal,
+        previous={"seal": "000001", "sha256": first.seal.root, "proofs": {}},
     )
     verification = await verify_history(root, home)
-    assert [f.what for f in verification.findings] == [
-        "names previous seal 9, but follows seal 1"
+    assert verification.findings == [
+        Finding(3, "names previous seal 1, but follows seal 2"),
     ]
-    rewrite_record(second.seal, previous=None)
+    assert [s.seal.id for s in verification.seals] == [1, 3]
+    rewrite_record(
+        third.seal,
+        previous={"seal": "000009", "sha256": first.seal.root, "proofs": {}},
+    )
     verification = await verify_history(root, home)
-    assert [f.what for f in verification.findings] == ["names no previous seal"]
+    assert verification.findings == [
+        Finding(3, "names previous seal 9, which is not before it"),
+    ]
+    assert [s.seal.id for s in verification.seals] == [3]
+    rewrite_record(third.seal, previous=None)
+    verification = await verify_history(root, home)
+    assert verification.findings == [Finding(3, "names no previous seal")]
+    assert [s.seal.id for s in verification.seals] == [3]
 
 
 async def test_history_reports_an_unreadable_record(
@@ -394,14 +408,15 @@ async def test_history_reports_an_unreadable_record(
     [finding] = verification.findings
     assert finding.seal_id == 2
     assert "not UTF-8" in finding.what
-    assert [s.seal.id for s in verification.seals] == [1]
-    assert SealAdded(2) in verification.events
+    assert verification.seals == []
+    assert len(verification.events) == 4
 
 
 async def test_history_reports_an_unreadable_tree(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
     first = await create_seal(root, home, [local_authority], NOW)
+    append_to_log(root)
     await create_seal(root, home, [local_authority], LATER)
     object_store(home).path(first.seal.record.tree.sha256).unlink()
     verification = await verify_history(root, home)
@@ -568,11 +583,12 @@ async def test_history_compares_against_the_newest_readable_tree(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
     await create_seal(root, home, [local_authority], NOW)
+    append_to_log(root)
     second = await create_seal(root, home, [local_authority], LATER)
     object_store(home).path(second.seal.record.tree.sha256).unlink()
     verification = await verify_history(root, home)
     assert [f.seal_id for f in verification.findings] == [2]
-    assert SealAdded(2) in verification.events
+    assert verification.events == [FileChanged("log/l.yaml")]
 
 
 async def test_one_seal_is_verified_like_the_history_does(
@@ -607,7 +623,148 @@ async def test_one_seal_reports_its_blobs_and_its_absence(
     assert finding.what.startswith(f"{INVOICE}: no object {sha256}")
     missing = await verify_seal(root, home, 2)
     assert missing.status is None
-    assert missing.findings == [Finding(2, "the seal directory is missing")]
+    [finding] = missing.findings
+    assert finding.seal_id == 2
+    assert finding.what.startswith("seal 2: no record at ")
     shutil.rmtree(created.seal.dir)
-    after_gap = await verify_seal(root, home, 2)
-    assert after_gap.findings == [Finding(2, "the seal directory is missing")]
+    assert (await verify_seal(root, home, 2)).findings == [finding]
+
+
+# The guarantee: an older seal is checked from its directory and the store
+# alone, and every way of altering what it rests on fails that check while
+# `status` stays silent, since none of it is a change since the newest
+# seal.
+
+
+async def two_seals_with_changes_between(
+    root: Path, home: Path, authority: LocalHmacAuthority
+) -> tuple[Seal, Manifest]:
+    """Seal 1, then the invoice rewritten and the log appended, then seal
+    2; returns seal 1 with its tree's manifest."""
+    first = await create_seal(root, home, [authority], NOW)
+    append_to_log(root)
+    (root / INVOICE).write_bytes(b"%PDF-1.7\nrewritten\n")
+    await create_seal(root, home, [authority], LATER)
+    manifest = await read_tree(object_store(home), first.seal.record.tree)
+    return first.seal, manifest
+
+
+async def test_an_older_seal_is_checked_from_its_directory_and_the_store(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    first, manifest = await two_seals_with_changes_between(
+        root, home, local_authority
+    )
+    store = object_store(home)
+    record = (first.dir / "seal.yaml").read_bytes()
+    assert digest_bytes(record).sha256 == first.root
+    token = yaml.safe_load((proof_dir(first, "local") / TOKEN_FILE).read_text())
+    assert token["hash"] == first.root
+    assert first.record.tree.sha256 in set(store)
+    for digest in manifest.files.values():
+        assert digest_bytes(await store.get(digest)) == digest
+    assert manifest.files[INVOICE] == digest_bytes(b"%PDF-1.7\n")
+    assert manifest.files["log/l.yaml"] == digest_bytes(b"- one\n")
+    checked = await verify_seal(root, home, 1)
+    assert checked.findings == []
+    assert checked.status is not None
+    assert checked.status.proofs == {"local": Complete(NOW)}
+
+
+def alter(path: Path, data: bytes) -> None:
+    os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+    path.write_bytes(data)
+
+
+def tree_object(home: Path, seal: Seal, manifest: Manifest) -> Path:
+    return object_store(home).path(seal.record.tree.sha256)
+
+
+def invoice_blob(home: Path, seal: Seal, manifest: Manifest) -> Path:
+    return object_store(home).path(manifest.files[INVOICE].sha256)
+
+
+def token_file(home: Path, seal: Seal, manifest: Manifest) -> Path:
+    return proof_dir(seal, "local") / TOKEN_FILE
+
+
+def record_file(home: Path, seal: Seal, manifest: Manifest) -> Path:
+    return seal.dir / "seal.yaml"
+
+
+type TamperedFile = Callable[[Path, Seal, Manifest], Path]
+
+
+@pytest.mark.parametrize(
+    ("which", "fragment"),
+    [
+        pytest.param(record_file, "not a seal record", id="record"),
+        pytest.param(token_file, "but seal 2 lists it as", id="proof"),
+        pytest.param(tree_object, "tree: object", id="tree-object"),
+        pytest.param(invoice_blob, f"{INVOICE}: object", id="blob"),
+    ],
+)
+async def test_altering_what_an_older_seal_rests_on_fails_its_check(
+    root: Path,
+    home: Path,
+    local_authority: LocalHmacAuthority,
+    which: TamperedFile,
+    fragment: str,
+) -> None:
+    first, manifest = await two_seals_with_changes_between(
+        root, home, local_authority
+    )
+    alter(which(home, first, manifest), b"altered\n")
+    _, events = await changes_since_newest(root, home)
+    assert events == []
+    verification = await verify_history(root, home)
+    assert any(fragment in f.what for f in verification.findings)
+    assert verification.events == []
+
+
+@pytest.mark.parametrize(
+    ("which", "fragment"),
+    [
+        pytest.param(record_file, "no record at", id="record"),
+        pytest.param(token_file, "is missing, but seal 2 lists it", id="proof"),
+        pytest.param(tree_object, "tree: no object", id="tree-object"),
+        pytest.param(invoice_blob, f"{INVOICE}: no object", id="blob"),
+    ],
+)
+async def test_deleting_what_an_older_seal_rests_on_fails_its_check(
+    root: Path,
+    home: Path,
+    local_authority: LocalHmacAuthority,
+    which: TamperedFile,
+    fragment: str,
+) -> None:
+    first, manifest = await two_seals_with_changes_between(
+        root, home, local_authority
+    )
+    which(home, first, manifest).unlink()
+    _, events = await changes_since_newest(root, home)
+    assert events == []
+    verification = await verify_history(root, home)
+    assert any(fragment in f.what for f in verification.findings)
+    assert verification.events == []
+
+
+async def test_an_altered_record_or_proof_fails_the_proof_itself(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    first, manifest = await two_seals_with_changes_between(
+        root, home, local_authority
+    )
+    rewrite_record(first, time=LATER.isoformat())
+    checked = await verify_seal(root, home, 1)
+    assert checked.status is not None
+    failed = checked.status.proofs["local"]
+    assert isinstance(failed, Failed)
+    assert "is for hash" in failed.why
+
+    alter(token_file(home, first, manifest), b"altered\n")
+    checked = await verify_seal(root, home, 1)
+    assert checked.status is not None
+    failed = checked.status.proofs["local"]
+    assert isinstance(failed, Failed)
+    assert "is not a" in failed.why

@@ -73,14 +73,14 @@ earlier, and the events they covered become unsealed and editable. The
 same external copy of the latest root hash closes this, since a reader who
 knows the latest hash can see that the chain does not reach it.
 
-The newest seal is also the one seal no tree covers: its record and
-proofs are written after its tree, and the next seal is the first to list
-them. Until then the record is protected by its proofs alone, which
-verify the hash of its bytes, so a rewritten newest record shows as
-proofs that no longer match rather than as a changed file. `status`
-therefore reports the newest seal's proofs and leaves its directory out
-of the comparison with the working tree, the way `git status` leaves the
-HEAD commit out; every older seal is compared like any other files.
+No tree covers the seals at all. A record is protected by its proofs,
+which verify the hash of its bytes, and by the hash the next record
+names; a proof file by its authority's verification and by the list of
+proof files the next record carries. So a rewritten or deleted record or
+proof never shows in `status`, which compares the working tree with the
+newest seal's tree, and always shows in `check`, which follows those
+links. The newest seal has no next record yet and rests on its proofs
+alone, as the HEAD commit in git rests on nothing but itself.
 
 ## Hash collision by accident
 
@@ -103,10 +103,11 @@ and every hash-based check would still pass.
 
 This is the inherent limit of a hash proof and applies equally to every
 timestamp authority, code-signing system and blockchain. Size is recorded
-next to the hash, which rules out replacements of a different length. The
-design re-stamps old seals with each new one so that a stronger hash can
-be introduced later without breaking the chain; details when that code
-exists.
+next to the hash, which rules out replacements of a different length.
+Each record lists the previous seal's proof files, so every newer token
+also covers the older ones, but every hash in the chain is SHA-256;
+introducing a stronger hash would be a new record version that names
+both, and is not designed until SHA-256 is in question.
 
 ## Authority weaknesses
 
@@ -163,22 +164,33 @@ next seal's authorities still cover its root hash.
 Likelihood: certain over decades. Severity: an old token might no longer
 be checkable with current software or trust.
 
-Signing certificates expire, roots expire, algorithms weaken. To be
-written together with the re-stamping code; the intended answer is that
-each new seal covers the previous seal's proof files, so the newest token
-vouches for all older ones.
+Signing certificates expire, roots expire, algorithms weaken. A signature
+under an expired certificate is accepted only with proof that it was
+made while the certificate was valid, which is a newer timestamp over
+the signature's bytes. Each record lists the proof files of the seal
+before it with their hashes, in `previous.proofs`, and is itself
+stamped; so seal 6's token vouches for seal 5's token, seal 7's for seal
+6's, and as long as the business keeps sealing every old token is
+vouched for by a chain ending in a current certificate. An
+OpenTimestamps proof, the one kind that completes after the next seal
+and so is listed before it is complete, needs no such vouching, since a
+Bitcoin block does not expire. The local HMAC key is in every seal's
+tree and does not expire either. What the list cannot do is retrofit:
+a record names only the seal before it, so seals made before the list
+existed are vouched for by their own tokens alone.
 
 ## Loss of the proofs
 
 Likelihood: plausible without backups. Severity: the data stays readable
 but the evidence of its integrity is gone.
 
-`.tax/.vault/seals/` holds the records and tokens; losing it leaves plain
-files with no proof. `.tax/.vault/objects/` holds the tree objects and a
-copy of every sealed file's bytes, so it is a full copy of the directory
-plus every past version of a changed file; losing it loses the copies and
-the trees but no proof, since every hash is in the records and in the
-trees that other copies of the store may hold. Losing a tree object
+`.tax/.vault/seals/` holds the records and tokens, and nothing else
+holds a copy of them; losing it leaves plain files with no proof.
+`.tax/.vault/objects/` holds the tree objects and a copy of every sealed
+file's bytes, so it is a full copy of the directory plus every past
+version of a changed file; losing it loses the copies and the trees but
+no proof, since every hash is in the records and in the trees that other
+copies of the store may hold. Losing a tree object
 leaves the seals that reach files through it unable to say what those
 files hashed to, although each record still proves its root hash and any
 change below it is still detected; a tree object for a directory that is

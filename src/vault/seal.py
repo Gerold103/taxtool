@@ -2,20 +2,28 @@
 
 A seal is a directory `seals/NNNNNN/` in the vault's home directory. Its
 record `seal.yaml` names the root tree object of the data root as scanned,
-the time, the previous seal's root hash and the authorities asked. The
-SHA-256 of the record's bytes is the root hash the authorities stamp, so
-one proof covers the tree, the time and the chain link at once. Sealing
-also copies the bytes of every file the tree lists into the object store,
-so the data root at any seal can be rebuilt from the store and that
-seal's tree alone.
+the time, the previous seal with its root hash and its proof files, and
+the authorities asked. The SHA-256 of the record's bytes is the root hash
+the authorities stamp, so one proof covers the tree, the time and the
+chain link at once. Sealing also copies the bytes of every file the tree
+lists into the object store, so the data root at any seal can be rebuilt
+from the store and that seal's tree alone.
+
+`seals/` itself is not in any tree. A seal directory is written once and
+stays, plain files by name; the chain of records protects the records,
+and each record's `previous` lists the proof files of the seal before it.
+A seal is built under `var/seals/new/`, record and proofs, and renamed
+into `seals/` in one step once an authority accepted it, so `seals/`
+never holds a seal without a proof attempt behind it and a failed attempt
+leaves nothing there.
 
 Each authority writes its proof under `proof/<name>/`. A proof that an
 authority will never finish is abandoned by writing `abandoned.yaml` next
-to it; nothing in a seal directory is ever rewritten, because the next
-seal covers it like any other file. Creating a seal requires at least
-one authority to accept the root hash, complete or pending; the vault
-reports what each authority said and the caller decides what to tell the
-user.
+to it; nothing in a proof directory is ever rewritten, only added, since
+the next record lists the files as they are. Creating a seal requires at
+least one authority to accept the root hash, complete or pending; the
+vault reports what each authority said and the caller decides what to
+tell the user.
 
 Vocabulary: a SealRecord is the content of `seal.yaml`; a Seal is that
 record as found on disk, with its hash and directory; a ProofStatus is
@@ -26,7 +34,7 @@ the ProofStatus of each authority it asked.
 import asyncio
 import os
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -42,15 +50,9 @@ from vault.authorities import (
     check_time,
 )
 from vault.errors import VaultError
-from vault.events import (
-    ABANDONED_FILE,
-    PROOF_DIR,
-    SEAL_FILE,
-    SEALS_DIR,
-    check_home,
-)
-from vault.hashing import Digest, digest_bytes, is_sha256_hex
-from vault.manifest import Manifest, parse_digest
+from vault.events import check_home
+from vault.hashing import Digest, digest_bytes, digest_stream, is_sha256_hex
+from vault.manifest import Manifest, check_relpath, parse_digest
 from vault.objects import READ_ONLY, ObjectStore
 from vault.removal import remove_tree
 from vault.scan import scan_files
@@ -58,6 +60,12 @@ from vault.tree import check_path_component
 
 VERSION = 1
 OBJECTS_DIR = "objects"
+SEALS_DIR = "seals"
+SEAL_FILE = "seal.yaml"
+PROOF_DIR = "proof"
+ABANDONED_FILE = "abandoned.yaml"
+# The seal being built, under var/seals/, until it is renamed into place.
+NEW_SEAL_DIR = "new"
 VAR_DIR = "var"
 STATE_DIR = "state"
 HEAD_FILE = "HEAD"
@@ -105,28 +113,39 @@ def parse_seal_name(value: Any, what: str) -> int:
 @dataclass(frozen=True)
 class PreviousSeal:
     """The chain link a record carries: the seal before it by id, written
-    as its directory name, so that the walk from HEAD down is path joins,
-    and by the hash of its record, so that the link is signed."""
+    as its directory name, so that the walk from HEAD down is path joins;
+    by the hash of its record, so that the link is signed; and by the
+    digest of every file under its `proof/` at this moment, paths relative
+    to that directory, so that this seal's own proof vouches for the
+    bytes of the older proofs once their authority's certificate has
+    expired. A proof that completes later adds files the list lacks."""
 
     seal: int
     sha256: str
+    proofs: Mapping[str, Digest]
 
 
 def _parse_previous(value: Any, what: str) -> PreviousSeal | None:
     if value is None:
         return None
+    what = f"{what}: previous"
     if (
         not isinstance(value, dict)
         or not isinstance(value.get("sha256"), str)
         or not is_sha256_hex(value["sha256"])
+        or not isinstance(value.get("proofs"), dict)
     ):
         raise VaultError(
-            f"{what}: previous must name a seal directory and the sha256 of "
-            "its record"
+            f"{what} must name a seal directory, the sha256 of its record "
+            "and its proof files"
         )
+    proofs = {}
+    for path, entry in value["proofs"].items():
+        if not isinstance(path, str):
+            raise VaultError(f"{what}: proof file {path!r} is not a path")
+        proofs[check_relpath(path)] = parse_digest(path, entry)
     return PreviousSeal(
-        parse_seal_name(value.get("seal"), f"{what}: previous"),
-        value["sha256"],
+        parse_seal_name(value.get("seal"), what), value["sha256"], proofs
     )
 
 
@@ -147,6 +166,10 @@ class SealRecord:
             previous = {
                 "seal": seal_name(self.previous.seal),
                 "sha256": self.previous.sha256,
+                "proofs": {
+                    path: {"sha256": digest.sha256, "size": digest.size}
+                    for path, digest in sorted(self.previous.proofs.items())
+                },
             }
         data = {
             "version": VERSION,
@@ -187,8 +210,9 @@ class SealRecord:
 @dataclass(frozen=True)
 class Seal:
     """A seal as found on disk: its record, the hash of the record's bytes
-    that the authorities stamped, and its directory `seals/NNNNNN/`, which
-    holds the record and a `proof/<authority>/` directory per proof."""
+    that the authorities stamped, and its directory, `seals/NNNNNN/` once
+    placed, which holds the record and a `proof/<authority>/` directory
+    per proof."""
 
     record: SealRecord
     root: str
@@ -276,7 +300,7 @@ def read_head(home: Path) -> int | None:
     seal is then unknown, and it is not recovered."""
     path = head_file(home)
     if not path.is_file():
-        if seal_ids(home):
+        if (home / SEALS_DIR).is_dir():
             raise VaultError(
                 f"{path} is missing: the newest seal is unknown; this is not "
                 "recovered automatically"
@@ -334,11 +358,12 @@ def object_store(home: Path) -> ObjectStore:
 
 def unsealed_paths(inside: PurePosixPath) -> list[str]:
     """The paths of the home that no seal's tree lists: the store, which
-    is reached by hash, the scratch space, and the state, HEAD and the
-    cache, which no seal is about. `inside` is the home relative to the
-    data root."""
+    is reached by hash; the seals, which the chain of records protects;
+    the scratch space; and the state, HEAD and the cache, which no seal
+    is about. `inside` is the home relative to the data root."""
     return [
         str(inside / OBJECTS_DIR),
+        str(inside / SEALS_DIR),
         str(inside / VAR_DIR),
         str(inside / STATE_DIR),
     ]
@@ -375,19 +400,52 @@ async def copy_files_into_store(
             )
 
 
-def _write_seal_record(home: Path, record: SealRecord) -> Seal:
-    directory = seal_dir(home, record.id)
-    try:
-        directory.mkdir(parents=True)
-    except FileExistsError:
+def _refuse_taken_name(home: Path, seal_id: int) -> None:
+    directory = seal_dir(home, seal_id)
+    if directory.exists():
         raise VaultError(
-            f"seal {record.id}: {directory} already exists"
-        ) from None
+            f"{directory} exists, but HEAD names seal {seal_id - 1}: a seal "
+            "whose last step did not finish. Verify it, then either remove "
+            f"the directory or write its name into {head_file(home)}"
+        )
+
+
+def _proof_files(directory: Path) -> dict[str, Digest]:
+    """Every file under a seal's `proof/` with its digest, by path relative
+    to that directory."""
+    return {
+        path.relative_to(directory).as_posix(): digest_stream(path)
+        for path in sorted(directory.rglob("*"))
+        if path.is_file()
+    }
+
+
+async def _previous_seal(before: Seal) -> PreviousSeal:
+    proofs = await asyncio.to_thread(_proof_files, before.dir / PROOF_DIR)
+    return PreviousSeal(before.id, before.root, proofs)
+
+
+def _write_new_seal(home: Path, record: SealRecord) -> Seal:
+    """Start the seal under `var/seals/new/`, emptied first: the record is
+    written there and the authorities stamp into it; `_place_seal` moves
+    it into `seals/`."""
+    scratch = home / VAR_DIR / SEALS_DIR
+    if scratch.is_dir():
+        remove_tree(scratch, home)
+    directory = scratch / NEW_SEAL_DIR
+    directory.mkdir(parents=True)
     data = record.to_yaml().encode()
     path = directory / SEAL_FILE
     path.write_bytes(data)
     os.chmod(path, READ_ONLY)
     return Seal(record, digest_bytes(data).sha256, directory)
+
+
+def _place_seal(home: Path, seal: Seal) -> Seal:
+    directory = seal_dir(home, seal.id)
+    directory.parent.mkdir(exist_ok=True)
+    os.rename(seal.dir, directory)
+    return replace(seal, dir=directory)
 
 
 async def create_seal(
@@ -402,14 +460,17 @@ async def create_seal(
 
     `exclude` lists paths relative to `root` to leave out of the tree, on
     top of the home's unsealed paths. The seal is kept if at least one
-    authority accepts the root hash, and removed again with an error
-    naming every failure if none does.
+    authority accepts the root hash; if none does, the attempt stays in
+    the scratch space and the error names every failure.
     """
     if not authorities:
         raise VaultError("sealing needs at least one authority")
     named = authorities_by_name(authorities)
     inside = home_relative_to_root(root, home)
     now = check_time(now)
+    before = await latest_seal(home)
+    seal_id = 1 if before is None else before.id + 1
+    await asyncio.to_thread(_refuse_taken_name, home, seal_id)
     store = object_store(home)
     await store.clear_scratch()
     manifest = await scan_files(
@@ -417,11 +478,9 @@ async def create_seal(
     )
     await copy_files_into_store(store, root, manifest)
     top = await tree.write_tree(store, manifest)
-    before = await latest_seal(home)
-    seal_id = 1 if before is None else before.id + 1
-    previous = None if before is None else PreviousSeal(before.id, before.root)
+    previous = None if before is None else await _previous_seal(before)
     record = SealRecord(seal_id, now, top, previous, tuple(named))
-    seal = await asyncio.to_thread(_write_seal_record, home, record)
+    seal = await asyncio.to_thread(_write_new_seal, home, record)
     proofs: dict[str, ProofStatus] = {}
     for name, authority in named.items():
         directory = proof_dir(seal, name)
@@ -434,13 +493,14 @@ async def create_seal(
         f"{n}: {p.why}" for n, p in proofs.items() if isinstance(p, Failed)
     ]
     if len(failures) == len(proofs):
-        await asyncio.to_thread(remove_tree, seal.dir, home)
         raise VaultError(
             f"seal {seal_id}: no authority accepted it: {'; '.join(failures)}"
         )
-    # HEAD last: a seal is complete exactly when HEAD names it or a later
-    # one, so a crash before this line leaves a directory beyond HEAD,
-    # which verification reports as a seal that did not complete.
+    # Two renames end the sealing: the directory into seals/, then HEAD.
+    # A crash between them leaves a complete seal that HEAD does not name,
+    # which the next sealing refuses by its taken name and verification
+    # reports as a seal that did not complete.
+    seal = await asyncio.to_thread(_place_seal, home, seal)
     await asyncio.to_thread(_write_head, home, seal.id)
     return SealStatus(seal, proofs)
 

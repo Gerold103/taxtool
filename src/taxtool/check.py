@@ -154,9 +154,16 @@ def _vault_findings(
     findings: Sequence[verify.Finding], statuses: Sequence[SealStatus]
 ) -> list[Finding]:
     """The vault's findings and its failed proofs as the owner's findings,
-    by seal: `seal 3` for the whole, `seal 3, proof by ots` for a proof."""
+    by seal: `seal 3` for the whole, `seal 3, proof by ots` for a proof,
+    `vault` for a finding about no seal in particular."""
     by_seal: list[tuple[int, Finding]] = [
-        (f.seal_id, Finding(f"seal {f.seal_id}", f.what)) for f in findings
+        (
+            f.seal_id or 0,
+            Finding(
+                "vault" if f.seal_id is None else f"seal {f.seal_id}", f.what
+            ),
+        )
+        for f in findings
     ]
     for status in statuses:
         for name, proof in status.proofs.items():

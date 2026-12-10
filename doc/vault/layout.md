@@ -13,6 +13,7 @@ to the application.
       authorities/<name>/authority.yaml   type, settings, enabled flag
       authorities/<name>/<material>   key, certificate chain
       var/objects/                    a blob before it is renamed in
+      var/seals/new/                  the seal being made
       var/authorities/<name>/         an authority being built or rebuilt
       state/HEAD                      the newest seal's directory name
       state/cache                     stat cache of the last scan
@@ -55,12 +56,12 @@ the file, and it is found through the hash that a seal's tree lists for
 the file's path. The store is therefore a full copy of the business
 directory plus the past versions of changed files; losing it loses the
 copies and the tree objects, but no proof, since every hash is in the
-seal records and their trees. The vault's own files are no exception:
-earlier seal records and proofs and the authority directories are listed
-and stored like the caller's files. That includes an authority's secret
-key, which therefore exists as the file and as a read-only blob, both
-under the home, and stays in the store for as long as a seal lists the
-file, which is for good.
+seal records and their trees, and no record or proof, since those live
+in `seals/` and nowhere else. The authority directories are listed and
+stored like the caller's files. That includes an authority's secret key,
+which therefore exists as the file and as a read-only blob, both under
+the home, and stays in the store for as long as a seal lists the file,
+which is for good.
 
 Reading a file as it was at a seal means following the seal's tree to
 the file's hash and taking the blob from the store. If the store lacks
@@ -123,6 +124,16 @@ that directories sort. `seal.yaml` is the record:
     previous:
       seal: '000002'
       sha256: <sha256 of seal 2's seal.yaml>
+      proofs:
+        local/token.yaml:
+          sha256: <sha256 of seals/000002/proof/local/token.yaml>
+          size: <its size in bytes>
+        ots/stamp.yaml:
+          sha256: ...
+          size: ...
+        ots/root.pending.ots:
+          sha256: ...
+          size: ...
     authorities:
     - local
     - ots
@@ -135,31 +146,45 @@ moment. `previous` names the seal before this one by its directory name
 and by the hash of its record, `null` for seal 1: the hash makes the
 seals one signed chain, and the name makes walking it from the newest
 seal down a matter of path joins, so the numbering of the directories is
-a naming convention and nothing the code relies on. `authorities` names
-every authority asked, so that
-a missing proof is a finding and not an unknown. The SHA-256 of the
-record's bytes is the root hash the authorities stamp, so one proof
-covers the tree, the time and the chain link. The record is written
-read-only and never changed. Its time is UTC, since it is for the
-authorities.
+a naming convention and nothing the code relies on. `previous.proofs`
+lists every file under the previous seal's `proof/` as it is at this
+moment, by path relative to that directory, with its digest: it claims
+only that these bytes existed by this seal, which is what keeps an RFC
+3161 token trustworthy after its certificate has expired, since this
+seal's own, newer token vouches for the older one, and the next seal's
+for this one. A proof that completes later adds files the list lacks,
+which verification allows; the one type that completes later,
+OpenTimestamps, is also the one whose proof never ages. `authorities`
+names every authority asked, so that a missing proof is a finding and
+not an unknown. The SHA-256 of the record's bytes is the root hash the
+authorities stamp, so one proof covers the tree, the time and the chain
+link. The record is written read-only and never changed. Its time is
+UTC, since it is for the authorities.
 
 A seal's tree lists every regular file under the data root except
-`objects/`, `var/` and `state/` in the home, the paths the caller
-excludes, and the seal's own directory, which does not exist when the
-tree is written and which the next seal is the first to cover. Symbolic
-links and special files are errors. The newest seal is therefore
-protected by its proofs alone; every older seal, every authority
+`objects/`, `seals/`, `var/` and `state/` in the home and the paths the
+caller excludes. Symbolic links and special files are errors. `seals/`
+is in no tree: a record is protected by its own proofs and by the hash
+the next record names, a proof file by its authority's verification and
+by the list the next record carries, and so one directory per seal costs
+no tree anything, however many seals there are. Every authority
 directory and every file of the caller is protected by the tree of the
 seal after it, and every blob by the tree entry or tree object that
 names it.
 
-Creating a seal asks every enabled authority and requires at least one
-to accept the root hash, complete or pending; if none does, the seal
-directory is removed again and the error names every failure, so no seal
-exists without a proof attempt behind it. `state/HEAD` is written last,
-so a seal is complete exactly when HEAD names it or a later one; a seal
-directory beyond HEAD is one that did not complete, after a crash, and
-verification reports it as such.
+Creating a seal builds the directory under `var/seals/new/`: the record
+is written there and every enabled authority stamps into it. At least
+one must accept the root hash, complete or pending; if none does, the
+error names every failure and the attempt stays in the scratch space
+until the next use wipes it, so `seals/` never holds a seal without a
+proof attempt behind it. Then two renames: `var/seals/new/` becomes
+`seals/<NNNNNN>/`, and `state/HEAD` is written. A seal is complete
+exactly when HEAD names it or a later one. A crash between the two
+renames leaves a complete directory that HEAD does not name; the next
+sealing finds its name taken and refuses, saying so, and the owner
+either removes the directory or, after `check seal` on it, writes its
+name into HEAD. Nothing else looks for such a directory, since nothing
+lists `seals/`.
 
 `seals/<NNNNNN>/proof/<authority>/` holds what the named authority wrote,
 one directory per name in the record's `authorities`. By type:
@@ -169,7 +194,7 @@ and `token.tsr`; `opentimestamps` writes `stamp.yaml` and
 when the proof completes. `abandoned.yaml`, with `time` and `why`, marks
 a proof the owner gave up; a proof so marked is reported as abandoned and
 not asked again. Files are added to a proof directory, never rewritten or
-removed.
+removed. A seal directory is never removed by the vault.
 
 ## Authorities
 
@@ -225,7 +250,8 @@ derived data: deleting it costs one full scan and changes nothing else.
 ## Scratch space
 
 `var/` holds what is being built: `var/objects/` a blob until it is
-renamed into the store, `var/authorities/<name>/` a new authority
+renamed into the store, `var/seals/new/` the seal being made until it is
+renamed into `seals/`, `var/authorities/<name>/` a new authority
 directory until it is moved into place, or one rebuilt from a seal's
 tree for the time its proof is verified. Each user of `var/` empties its
 own directory before it starts, so whatever a crash left there is gone
@@ -235,25 +261,24 @@ reads `var/` and no seal covers it.
 ## Changes since a seal
 
 The vault reports what differs between the newest seal's tree and the
-data root as events, one per changed path. For a change inside its own
-home it knows what the change means; for everything else it reports the
-fact about the file and the application decides what it means.
+data root as events, one per changed path. For a change to an authority
+directory in its own home it knows what the change means; for everything
+else it reports the fact about the file and the application decides what
+it means. The seals are in no tree, so nothing about them is ever an
+event; a seal directory altered is verification's finding.
 
-    seal added, removed, tampered            seals/<NNNNNN>/seal.yaml
-    proof completed, abandoned, tampered     seals/<NNNNNN>/proof/<authority>/
     authority added, changed, removed        authorities/<name>/
     file added, changed, deleted, moved      any other path
 
-A seal, proof or authority event names the seal id, the authority name or
-both. A file is moved when it disappeared at one path and a file with the
-same hash appeared at another; when several deleted and added paths share
-one hash they are paired in path order, and what is left over stays a
-deletion or an addition. A file moved and changed at once is a deletion
-and an addition, since nothing links the two. A move is one event only
-when neither end is a file of the vault's own; otherwise it is reported
-at both ends, as the deletion the old path means and the addition the
-new path means, so that a record moved from one seal's directory to
-another's is that seal removed and this seal added.
+An authority event names the authority. A file is moved when it
+disappeared at one path and a file with the same hash appeared at
+another; when several deleted and added paths share one hash they are
+paired in path order, and what is left over stays a deletion or an
+addition. A file moved and changed at once is a deletion and an
+addition, since nothing links the two. A move is one event only when
+neither end is an authority's file; otherwise the authority end is that
+directory's event and the other end the deletion or the addition it
+means.
 
 An authority event is about its directory, whatever happened inside: the
 authority is added when the seal lists no file under `authorities/<name>/`
@@ -264,21 +289,26 @@ on a directory that will not load; collecting the authorities does, when
 the next seal needs them. An empty directory holds no file, so neither a
 seal nor an event records it.
 
-The newest seal's own directory is left out of the comparison, as the
-HEAD commit is left out of `git status`: its record and proofs are the
-seal, not changes to it. The phase each proof is in, pending, complete
-or abandoned, is read from the names of the files in its directory
-without verifying anything, so that a status can be shown offline and
-cheaply; whether a proof holds is verification's question.
+The phase each proof is in, pending, complete or abandoned, is read from
+the names of the files in its directory without verifying anything, so
+that a status can be shown offline and cheaply; whether a proof holds is
+verification's question.
 
-Verification checks every seal and reports findings about the whole: a
-seal directory missing, a record unreadable or naming the wrong id, a
-chain link whose `previous` does not match the record before it, a tree
-object missing or corrupt; and for every proof what the authority's type
-and material, read from that seal's own tree, say about it offline:
-complete with its time, pending, abandoned, or failed with the reason,
-which includes material that the tree lists but that neither the store
-nor the data root can produce.
+Verification walks from HEAD down the `previous` links, each a directory
+by name, and lists nothing; a directory the links do not name is not
+seen. It reports findings about the whole: HEAD missing, a record
+missing, unreadable or naming the wrong id, a chain link whose
+`previous` does not match the record before it, a proof file the next
+record lists that is gone or altered, a tree object missing or corrupt,
+a blob missing or corrupt; and for every proof what the authority's type
+and material,
+read from that seal's own tree, say about it offline: complete with its
+time, pending, abandoned, or failed with the reason, which includes
+material that the tree lists but that neither the store nor the data
+root can produce. An auditor without the tool follows the same links by
+hand: the record's SHA-256 is the hash inside the token, the record's
+`tree` is a blob in the store, each tree object lists its files and
+subtrees by hash, and each file's bytes are a blob under that hash.
 
 ## Garbage collection
 

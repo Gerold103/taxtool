@@ -16,17 +16,14 @@ from vault.authorities.opentimestamps import (
     OpenTimestampsAuthority,
 )
 from vault.errors import VaultError
-from vault.events import (
-    ABANDONED_FILE,
-    FileChanged,
-    ProofCompleted,
-    SealAdded,
-    classify_changes,
-)
-from vault.hashing import digest_bytes
+from vault.events import FileChanged, classify_changes
+from vault.hashing import digest_bytes, digest_file
 from vault.manifest import Manifest
 from vault.scan import compare_manifests, scan_files
 from vault.seal import (
+    ABANDONED_FILE,
+    NEW_SEAL_DIR,
+    SEALS_DIR,
     VAR_DIR,
     Abandoned,
     Failed,
@@ -48,7 +45,10 @@ from vault.seal import (
 )
 
 A = digest_bytes(b"a")
-PREVIOUS = PreviousSeal(2, digest_bytes(b"previous").sha256)
+B = digest_bytes(b"bb")
+PREVIOUS = PreviousSeal(
+    2, digest_bytes(b"previous").sha256, {"local/token.yaml": B}
+)
 
 
 async def test_first_seal_records_tree_time_and_authorities(
@@ -133,7 +133,7 @@ async def test_copy_refuses_a_file_that_differs_from_its_digest(
     assert not object_store(home).has(manifest.files["config.yaml"].sha256)
 
 
-async def test_second_seal_chains_to_and_covers_the_first(
+async def test_second_seal_chains_to_the_first_and_lists_its_proofs(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
     first = await create_seal(root, home, [local_authority], NOW)
@@ -141,14 +141,46 @@ async def test_second_seal_chains_to_and_covers_the_first(
         log.write("- two\n")
     second = await create_seal(root, home, [local_authority], LATER)
     assert second.seal.id == 2
-    assert second.seal.record.previous == PreviousSeal(1, first.seal.root)
+    token = proof_dir(first.seal, "local") / TOKEN_FILE
+    assert second.seal.record.previous == PreviousSeal(
+        1, first.seal.root, {f"local/{TOKEN_FILE}": await digest_file(token)}
+    )
     assert head_file(home).read_text() == "000002\n"
     assert (await latest_seal(home)) == second.seal
     manifest = await tree.read_tree(object_store(home), second.seal.record.tree)
-    record = ".app/.vault/seals/000001/seal.yaml"
-    assert manifest.files[record].sha256 == first.seal.root
-    assert ".app/.vault/seals/000001/proof/local/token.yaml" in manifest.files
-    assert ".app/.vault/seals/000002/seal.yaml" not in manifest.files
+    assert not any(p.startswith(".app/.vault/seals/") for p in manifest.files)
+    assert "log/l.yaml" in manifest.files
+
+
+async def test_a_seal_is_built_in_scratch_and_a_failed_one_stays_there(
+    root: Path,
+    home: Path,
+    local_authority: LocalHmacAuthority,
+    broken_authority: LocalHmacAuthority,
+) -> None:
+    with pytest.raises(VaultError, match="no authority accepted"):
+        await create_seal(root, home, [broken_authority], NOW)
+    attempt = home / VAR_DIR / SEALS_DIR / NEW_SEAL_DIR
+    assert (attempt / "seal.yaml").is_file()
+    assert (attempt / "proof" / "broken").is_dir()
+    assert not (home / SEALS_DIR).exists()
+    status = await create_seal(root, home, [local_authority], NOW)
+    assert not attempt.exists()
+    assert status.seal.dir == home / SEALS_DIR / "000001"
+
+
+async def test_a_seal_head_does_not_name_blocks_the_next_one(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    """A crash between placing the directory and writing HEAD leaves a
+    complete seal that HEAD does not name; the owner decides about it."""
+    await create_seal(root, home, [local_authority], NOW)
+    second = await create_seal(root, home, [local_authority], LATER)
+    head_file(home).write_text("000001\n")
+    with pytest.raises(VaultError, match="whose last step did not finish"):
+        await create_seal(root, home, [local_authority], LATER)
+    assert (second.seal.dir / "seal.yaml").is_file()
+    assert head_file(home).read_text() == "000001\n"
 
 
 async def test_exclude_leaves_paths_out_of_the_tree(
@@ -231,7 +263,8 @@ async def test_no_accepting_authority_leaves_no_seal(
         await create_seal(root, home, [broken_authority], NOW)
     assert "broken: authority broken: cannot read hex key" in str(info.value)
     assert seal_ids(home) == []
-    assert not (home / "seals" / "000001").exists()
+    assert not (home / "seals").exists()
+    assert not head_file(home).exists()
 
 
 async def test_one_failing_authority_is_reported_and_kept(
@@ -263,6 +296,10 @@ def test_record_yaml_is_readable_by_hand() -> None:
         "previous:\n"
         "  seal: '000002'\n"
         f"  sha256: {PREVIOUS.sha256}\n"
+        "  proofs:\n"
+        "    local/token.yaml:\n"
+        f"      sha256: {B.sha256}\n"
+        "      size: 2\n"
         "authorities:\n"
         "- local\n"
         "- ots\n"
@@ -310,7 +347,31 @@ def record_text(**overrides: Any) -> str:
         (record_text(time="2026-11-27T10:00:00"), "timezone"),
         (record_text(tree="absent"), "digest entry"),
         (record_text(tree={"sha256": A.sha256, "size": -1}), "digest entry"),
-        (record_text(previous="xyz"), "previous"),
+        (record_text(previous="xyz"), "previous must name"),
+        (
+            record_text(previous={"seal": "000001", "sha256": A.sha256}),
+            "previous must name",
+        ),
+        (
+            record_text(
+                previous={
+                    "seal": "000001",
+                    "sha256": A.sha256,
+                    "proofs": {"local/token.yaml": "abc"},
+                }
+            ),
+            "digest entry",
+        ),
+        (
+            record_text(
+                previous={
+                    "seal": "000001",
+                    "sha256": A.sha256,
+                    "proofs": {"../key": {"sha256": A.sha256, "size": 1}},
+                }
+            ),
+            "not a clean relative path",
+        ),
         (record_text(authorities=[]), "list of names"),
         (record_text(authorities="local"), "list of names"),
         (record_text(authorities=[1]), "list of names"),
@@ -473,7 +534,7 @@ async def test_pending_proof_completes_once_mined(
     assert (proof_dir(status.seal, "ots") / COMPLETE_FILE).is_file()
 
 
-async def test_a_seals_own_files_are_changes_against_its_own_tree(
+async def test_a_seals_own_files_are_no_change_against_any_tree(
     root: Path,
     home: Path,
     local_authority: LocalHmacAuthority,
@@ -481,9 +542,8 @@ async def test_a_seals_own_files_are_changes_against_its_own_tree(
     calendar: LocalCalendar,
     explorer: LocalExplorer,
 ) -> None:
-    """The record and proofs are written after the tree, so they are new
-    to it; `status` leaves the newest seal's directory out for that
-    reason, and the next seal's tree is the first to cover it."""
+    """The seals are an unsealed path: neither the seal's own files nor a
+    proof completed later show against the tree."""
     status = await create_seal(
         root, home, [local_authority, ots_authority], NOW
     )
@@ -495,9 +555,4 @@ async def test_a_seals_own_files_are_changes_against_its_own_tree(
     sealed = await tree.read_tree(object_store(home), status.seal.record.tree)
     now = await scan_files(root, unsealed_paths(HOME))
     events = classify_changes(compare_manifests(sealed, now), sealed, HOME)
-    assert events == [
-        ProofCompleted(1, "local"),
-        ProofCompleted(1, "ots"),
-        SealAdded(1),
-        FileChanged("log/l.yaml"),
-    ]
+    assert events == [FileChanged("log/l.yaml")]

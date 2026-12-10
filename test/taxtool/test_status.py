@@ -17,7 +17,6 @@ from vault.events import (
     FileChanged,
     FileDeleted,
     FileMoved,
-    ProofAbandoned,
 )
 from vault.seal import Failed, abandon_proof, head_file, proof_dir
 
@@ -109,10 +108,7 @@ async def test_the_vaults_own_events_are_kept_apart(business: Path) -> None:
     (vault_home(business) / "authorities" / "local" / "note").write_text("x")
     status = await read_status(business)
     assert status.unclassified == []
-    assert status.vault_events == [
-        ProofAbandoned(1, "local"),
-        AuthorityChanged("local"),
-    ]
+    assert status.vault_events == [AuthorityChanged("local")]
 
 
 async def test_ignored_paths_are_not_changes(business: Path) -> None:

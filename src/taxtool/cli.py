@@ -54,12 +54,6 @@ from vault.events import (
     FileChanged,
     FileDeleted,
     FileMoved,
-    ProofAbandoned,
-    ProofCompleted,
-    ProofTampered,
-    SealAdded,
-    SealRemoved,
-    SealTampered,
 )
 from vault.seal import Abandoned, Failed, ProofStatus
 
@@ -241,18 +235,6 @@ def describe_change(event: FileEvent) -> str:
 
 def describe_vault_event(event: Event) -> str:
     match event:
-        case ProofCompleted(seal=seal, authority=authority):
-            return f"proof of seal {seal} by {authority} completed"
-        case ProofAbandoned(seal=seal, authority=authority):
-            return f"proof of seal {seal} by {authority} abandoned"
-        case ProofTampered(seal=seal, authority=authority, path=path):
-            return f"proof of seal {seal} by {authority} tampered: {path}"
-        case SealAdded(seal=seal):
-            return f"seal {seal} added"
-        case SealRemoved(seal=seal):
-            return f"seal {seal} removed"
-        case SealTampered(seal=seal):
-            return f"seal {seal} tampered"
         case AuthorityAdded(name=name):
             return f"authority {name} added"
         case AuthorityChanged(name=name):
