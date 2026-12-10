@@ -167,8 +167,9 @@ async def test_proofs_are_completed_and_abandoned_by_seal(
     assert marker == Abandoned(LATER, "lost")
     with pytest.raises(TaxError, match="a reason is needed"):
         await abandon_business_proof(business, 2, "local", LATER, " ")
-    [first, second] = await complete_business_proofs(business, None)
+    assert await complete_business_proofs(business, None) == []
+    [first] = await complete_business_proofs(business, 1)
     assert first.proofs == {"local": marker}
-    assert second.proofs == {"local": Complete(NOW)}
     [only] = await complete_business_proofs(business, 2)
     assert only.seal.id == 2
+    assert only.proofs == {"local": Complete(NOW)}

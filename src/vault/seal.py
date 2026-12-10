@@ -68,8 +68,8 @@ ABANDONED_FILE = "abandoned.yaml"
 NEW_SEAL_DIR = "new"
 VAR_DIR = "var"
 STATE_DIR = "state"
-HEAD_FILE = "HEAD"
-HEAD_TEMP_FILE = "HEAD.tmp"
+STATE_FILE = "state.yaml"
+STATE_TEMP_FILE = "state.yaml.tmp"
 CACHE_FILE = "cache"
 # Seal directories sort by name, so ids are zero-padded. Six digits is
 # one seal a day for 2700 years.
@@ -91,7 +91,7 @@ def _parse_utc_time(value: Any, what: str) -> datetime:
 
 def seal_name(seal_id: int) -> str:
     """A seal's id as it is written on disk, in the record, in `previous`
-    and in HEAD: its directory name, six digits with leading zeros. In
+    and in the state: its directory name, six digits with leading zeros. In
     memory a seal id is the number; these two functions are the whole of
     the on-disk form, so a later format needs only them changed."""
     return f"{seal_id:0{ID_WIDTH}d}"
@@ -113,7 +113,8 @@ def parse_seal_name(value: Any, what: str) -> int:
 @dataclass(frozen=True)
 class PreviousSeal:
     """The chain link a record carries: the seal before it by id, written
-    as its directory name, so that the walk from HEAD down is path joins;
+    as its directory name, so that the walk from the newest down is path
+    joins;
     by the hash of its record, so that the link is signed; and by the
     digest of every file under its `proof/` at this moment, paths relative
     to that directory, so that this seal's own proof vouches for the
@@ -272,33 +273,57 @@ def proof_dir(seal: Seal, authority: str) -> Path:
     return seal.dir / PROOF_DIR / authority
 
 
-def seal_ids(home: Path) -> list[int]:
-    """Ids of the seal directories present, ascending. The walk over the
-    seals goes from HEAD down the chain; this is for checking that every
-    directory is on it."""
-    seals = home / SEALS_DIR
-    if not seals.is_dir():
-        return []
-    return sorted(
-        int(entry.name)
-        for entry in seals.iterdir()
-        if entry.is_dir() and _is_seal_name(entry.name)
-    )
-
-
 def cache_file(home: Path) -> Path:
     return home / STATE_DIR / CACHE_FILE
 
 
-def head_file(home: Path) -> Path:
-    return home / STATE_DIR / HEAD_FILE
+@dataclass(frozen=True)
+class VaultState:
+    """The content of `state/state.yaml`: the newest seal, and the seals
+    with a proof still pending, so that neither needs `seals/` listed.
+    It exists from the first seal on; nothing in it is a record."""
+
+    head: int
+    pending: tuple[int, ...]
+
+    def to_yaml(self) -> str:
+        data = {
+            "head": seal_name(self.head),
+            "pending": [seal_name(seal_id) for seal_id in self.pending],
+        }
+        text: str = yaml.safe_dump(data, sort_keys=False)
+        return text
+
+    @classmethod
+    def from_yaml(cls, text: str, what: str) -> "VaultState":
+        try:
+            data = yaml.safe_load(text)
+        except yaml.YAMLError as error:
+            raise VaultError(f"{what}: not YAML") from error
+        if not isinstance(data, dict) or not isinstance(
+            data.get("pending"), list
+        ):
+            raise VaultError(
+                f"{what}: must be a mapping with head and a list of pending "
+                "seals"
+            )
+        head = parse_seal_name(data.get("head"), f"{what}: head")
+        pending = tuple(
+            parse_seal_name(name, f"{what}: pending")
+            for name in data["pending"]
+        )
+        return cls(head, pending)
 
 
-def read_head(home: Path) -> int | None:
-    """The id of the newest seal, from `state/HEAD`; None before the first
-    seal. HEAD missing while seals exist is an error, since the newest
-    seal is then unknown, and it is not recovered."""
-    path = head_file(home)
+def state_file(home: Path) -> Path:
+    return home / STATE_DIR / STATE_FILE
+
+
+def read_state(home: Path) -> VaultState | None:
+    """The vault's state; None before the first seal. The file missing or
+    unreadable while `seals/` exists is a critical error: the newest seal
+    is then unknown, and nothing recovers it."""
+    path = state_file(home)
     if not path.is_file():
         if (home / SEALS_DIR).is_dir():
             raise VaultError(
@@ -306,15 +331,19 @@ def read_head(home: Path) -> int | None:
                 "recovered automatically"
             )
         return None
-    return parse_seal_name(path.read_text(encoding="utf-8").strip(), str(path))
+    return VaultState.from_yaml(path.read_text(encoding="utf-8"), str(path))
 
 
-def _write_head(home: Path, seal_id: int) -> None:
-    state = home / STATE_DIR
-    state.mkdir(parents=True, exist_ok=True)
-    temporary = state / HEAD_TEMP_FILE
-    temporary.write_text(f"{seal_name(seal_id)}\n", encoding="utf-8")
-    os.replace(temporary, head_file(home))
+async def read_vault_state(home: Path) -> VaultState | None:
+    return await asyncio.to_thread(read_state, home)
+
+
+def _write_state(home: Path, state: VaultState) -> None:
+    directory = home / STATE_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    temporary = directory / STATE_TEMP_FILE
+    temporary.write_text(state.to_yaml(), encoding="utf-8")
+    os.replace(temporary, state_file(home))
 
 
 def _load_seal(home: Path, seal_id: int) -> Seal:
@@ -336,9 +365,9 @@ async def load_seal(home: Path, seal_id: int) -> Seal:
 
 
 async def latest_seal(home: Path) -> Seal | None:
-    """The seal HEAD names; None before the first seal."""
-    newest = await asyncio.to_thread(read_head, home)
-    return None if newest is None else await load_seal(home, newest)
+    """The seal the state names as the newest; None before the first."""
+    state = await read_vault_state(home)
+    return None if state is None else await load_seal(home, state.head)
 
 
 def home_relative_to_root(root: Path, home: Path) -> PurePosixPath:
@@ -359,8 +388,8 @@ def object_store(home: Path) -> ObjectStore:
 def unsealed_paths(inside: PurePosixPath) -> list[str]:
     """The paths of the home that no seal's tree lists: the store, which
     is reached by hash; the seals, which the chain of records protects;
-    the scratch space; and the state, HEAD and the cache, which no seal
-    is about. `inside` is the home relative to the data root."""
+    the scratch space; and the state and the cache, which no seal is
+    about. `inside` is the home relative to the data root."""
     return [
         str(inside / OBJECTS_DIR),
         str(inside / SEALS_DIR),
@@ -404,9 +433,10 @@ def _refuse_taken_name(home: Path, seal_id: int) -> None:
     directory = seal_dir(home, seal_id)
     if directory.exists():
         raise VaultError(
-            f"{directory} exists, but HEAD names seal {seal_id - 1}: a seal "
-            "whose last step did not finish. Verify it, then either remove "
-            f"the directory or write its name into {head_file(home)}"
+            f"{directory} exists, but {state_file(home)} names seal "
+            f"{seal_id - 1} as the newest: a seal whose last step did not "
+            "finish. Verify it, then either remove the directory or write "
+            "its name as head"
         )
 
 
@@ -468,7 +498,8 @@ async def create_seal(
     named = authorities_by_name(authorities)
     inside = home_relative_to_root(root, home)
     now = check_time(now)
-    before = await latest_seal(home)
+    state = await read_vault_state(home)
+    before = None if state is None else await load_seal(home, state.head)
     seal_id = 1 if before is None else before.id + 1
     await asyncio.to_thread(_refuse_taken_name, home, seal_id)
     store = object_store(home)
@@ -496,12 +527,14 @@ async def create_seal(
         raise VaultError(
             f"seal {seal_id}: no authority accepted it: {'; '.join(failures)}"
         )
-    # Two renames end the sealing: the directory into seals/, then HEAD.
-    # A crash between them leaves a complete seal that HEAD does not name,
-    # which the next sealing refuses by its taken name and verification
-    # reports as a seal that did not complete.
+    # Two renames end the sealing: the directory into seals/, then the
+    # state. A crash between them leaves a complete seal the state does
+    # not name, which the next sealing refuses by its taken name.
     seal = await asyncio.to_thread(_place_seal, home, seal)
-    await asyncio.to_thread(_write_head, home, seal.id)
+    pending = () if state is None else state.pending
+    if any(isinstance(p, Pending) for p in proofs.values()):
+        pending = (*pending, seal.id)
+    await asyncio.to_thread(_write_state, home, VaultState(seal.id, pending))
     return SealStatus(seal, proofs)
 
 
@@ -515,7 +548,7 @@ def read_abandoned_marker(directory: Path) -> Abandoned | None:
     return Abandoned(_parse_utc_time(data.get("time"), str(path)), data["why"])
 
 
-def _write_abandoned_marker(directory: Path, marker: Abandoned) -> None:
+def write_abandoned_marker(directory: Path, marker: Abandoned) -> None:
     if not directory.is_dir():
         raise VaultError(f"no proof directory {directory}")
     path = directory / ABANDONED_FILE
@@ -526,46 +559,8 @@ def _write_abandoned_marker(directory: Path, marker: Abandoned) -> None:
     os.chmod(path, READ_ONLY)
 
 
-async def abandon_proof(
-    home: Path, seal_id: int, authority: str, now: datetime, why: str
-) -> Abandoned:
-    """Give up the proof of `authority` for seal `seal_id` by writing the
-    marker file; `complete_proofs` skips it from then on."""
-    if not why.strip():
-        raise VaultError("abandoning a proof needs a reason")
-    seal = await load_seal(home, seal_id)
-    if authority not in seal.record.authorities:
-        raise VaultError(f"seal {seal_id} did not ask authority {authority!r}")
-    marker = Abandoned(check_time(now), why)
-    await asyncio.to_thread(
-        _write_abandoned_marker, proof_dir(seal, authority), marker
-    )
-    return marker
-
-
-async def _complete_proofs_of_seal(
-    seal: Seal, named_authorities: Mapping[str, Authority]
-) -> SealStatus:
-    proofs: dict[str, ProofStatus] = {}
-    for name in seal.record.authorities:
-        directory = proof_dir(seal, name)
-        marker = await asyncio.to_thread(read_abandoned_marker, directory)
-        if marker is not None:
-            proofs[name] = marker
-            continue
-        authority = named_authorities.get(name)
-        if authority is None:
-            proofs[name] = Failed(f"authority {name!r} is not configured")
-            continue
-        try:
-            proofs[name] = await authority.complete(seal.root, directory)
-        except VaultError as error:
-            proofs[name] = Failed(str(error))
-    return SealStatus(seal, proofs)
-
-
 def _read_proof_phases(
-    seal: Seal, named_authorities: Mapping[str, Authority]
+    seal: Seal, named_authorities: Mapping[str, Authority | Failed]
 ) -> dict[str, ProofPhase | Abandoned | Failed]:
     phases: dict[str, ProofPhase | Abandoned | Failed] = {}
     for name in seal.record.authorities:
@@ -578,32 +573,30 @@ def _read_proof_phases(
         if authority is None:
             phases[name] = Failed(f"authority {name!r} is not configured")
             continue
+        if isinstance(authority, Failed):
+            phases[name] = authority
+            continue
         phase = authority.proof_phase(directory)
         phases[name] = Failed("no proof") if phase is None else phase
     return phases
 
 
 async def read_proof_phases(
-    seal: Seal, named_authorities: Mapping[str, Authority]
+    seal: Seal, named_authorities: Mapping[str, Authority | Failed]
 ) -> dict[str, ProofPhase | Abandoned | Failed]:
     """What the proof directories of the seal say, per authority asked,
-    from file names alone: complete, pending, abandoned, or failed for
-    a proof that is not there or an authority that is not configured.
-    Nothing is verified; `verify_proofs` does that."""
+    from file names alone: complete, pending, abandoned, or failed for a
+    proof that is not there or an authority that is not among the named
+    ones or is itself a failure to load. Nothing is verified;
+    `verify_proofs` does that."""
     return await asyncio.to_thread(_read_proof_phases, seal, named_authorities)
 
 
-async def complete_proofs(
-    home: Path, authorities: Sequence[Authority], seal_id: int | None = None
-) -> list[SealStatus]:
-    """Ask every authority of one seal, or of every seal, to finish its
-    proof; abandoned proofs are reported as such and not asked. The
-    authorities are the configured ones, since finishing needs their
-    current servers; `verify_proofs` checks with the sealed material."""
-    named = authorities_by_name(authorities)
-    chosen = seal_ids(home) if seal_id is None else [seal_id]
-    statuses = []
-    for chosen_id in chosen:
-        seal = await load_seal(home, chosen_id)
-        statuses.append(await _complete_proofs_of_seal(seal, named))
-    return statuses
+def drop_from_pending(home: Path, seal_id: int) -> None:
+    """Take the seal off the state's pending list, once none of its proofs
+    is pending any more."""
+    state = read_state(home)
+    if state is None or seal_id not in state.pending:
+        return
+    pending = tuple(other for other in state.pending if other != seal_id)
+    _write_state(home, replace(state, pending=pending))

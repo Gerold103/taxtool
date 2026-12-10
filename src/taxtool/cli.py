@@ -252,6 +252,9 @@ async def _status() -> int:
         f"Seal {record.id} of {record.time.isoformat(sep=' ')}: "
         f"{describe_proofs(status.proofs)}"
     )
+    if status.pending_seals:
+        waiting = ", ".join(str(seal_id) for seal_id in status.pending_seals)
+        print(f"Pending proofs on seals {waiting}; tax seal complete asks.")
     if status.failure:
         print(
             f"Failure state: {TAX_DIR}/{LOGS_DIR}/ differs from seal "
@@ -447,7 +450,10 @@ async def _seal(args: argparse.Namespace) -> None:
                     f"{report.events} events."
                 )
         case "complete":
-            for status in await complete_business_proofs(root, args.seal):
+            statuses = await complete_business_proofs(root, args.seal)
+            if not statuses:
+                print("No seal has a pending proof.")
+            for status in statuses:
                 proofs = describe_proofs(status.proofs)
                 print(f"Seal {status.seal.id}: {proofs}")
         case "abandon":

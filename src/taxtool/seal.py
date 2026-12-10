@@ -24,13 +24,8 @@ from taxtool.status import paths_of, read_status, refuse_failure_state
 from vault.authorities import Authority
 from vault.authorities.config import collect_authorities
 from vault.errors import VaultError
-from vault.seal import (
-    Abandoned,
-    SealStatus,
-    abandon_proof,
-    complete_proofs,
-    create_seal,
-)
+from vault.proofs import abandon_proof, complete_proofs
+from vault.seal import Abandoned, SealStatus, create_seal
 
 
 @dataclass(frozen=True)
@@ -113,4 +108,6 @@ async def abandon_business_proof(
     """`tax seal abandon`: give up one proof by writing its marker."""
     if not why.strip():
         raise TaxError("a reason is needed: --why TEXT")
-    return await abandon_proof(vault_home(root), seal_id, authority, now, why)
+    return await abandon_proof(
+        root, vault_home(root), seal_id, authority, now, why
+    )

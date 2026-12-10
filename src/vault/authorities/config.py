@@ -23,14 +23,16 @@ from vault.authorities.opentimestamps import OpenTimestampsAuthority
 from vault.authorities.rfc3161 import Rfc3161Authority
 from vault.errors import VaultError
 from vault.events import AUTHORITIES_DIR
+from vault.manifest import Manifest
 from vault.removal import remove_tree
 from vault.seal import (
     VAR_DIR,
-    SealWithTree,
+    Failed,
+    Seal,
     home_relative_to_root,
     object_store,
 )
-from vault.tree import check_path_component
+from vault.tree import check_path_component, read_subtree
 
 AUTHORITY_FILE = "authority.yaml"
 # The keys of authority.yaml that are not settings of the type.
@@ -209,40 +211,69 @@ def _write_rebuilt_file(target: Path, data: bytes) -> None:
     target.write_bytes(data)
 
 
-async def load_sealed_authority(
-    root: Path, home: Path, sealed: SealWithTree, name: str
+async def _load_sealed_authority(
+    root: Path,
+    home: Path,
+    seal: Seal,
+    listed: Manifest,
+    prefix: str,
+    name: str,
 ) -> Authority:
-    """The authority as the seal lists it: the files under its directory
-    in the seal's tree, read through the store with the data root as the
-    fallback, rebuilt under the scratch space and loaded from there. A
-    proof is thereby checked with the key or chain in force when it was
-    made, whatever the directory holds today."""
-    inside = home_relative_to_root(root, home)
-    prefix = f"{inside / AUTHORITIES_DIR / check_path_component(name)}/"
-    listed = {
+    """One authority rebuilt under `var/authorities/<name>/` from the
+    files the seal's tree lists under `prefix`, its directory in the
+    home relative to the data root."""
+    files = {
         path: digest
-        for path, digest in sealed.manifest.files.items()
+        for path, digest in listed.files.items()
         if path.startswith(prefix)
     }
-    if prefix + AUTHORITY_FILE not in listed:
+    if prefix + AUTHORITY_FILE not in files:
         raise VaultError(
-            f"authority {name}: seal {sealed.seal.id} does not list "
+            f"authority {name}: seal {seal.id} does not list "
             f"{prefix}{AUTHORITY_FILE}"
         )
     store = object_store(home)
-    build = await asyncio.to_thread(_clear_scratch, home) / name
-    for path, digest in listed.items():
+    build = home / VAR_DIR / AUTHORITIES_DIR / name
+    for path, digest in files.items():
         try:
             data = await store.get(digest, root / path)
         except VaultError as error:
             raise VaultError(
-                f"authority {name}: seal {sealed.seal.id}: {path}: {error}"
+                f"authority {name}: seal {seal.id}: {path}: {error}"
             ) from error
         await asyncio.to_thread(
             _write_rebuilt_file, build / path.removeprefix(prefix), data
         )
     loaded = await asyncio.to_thread(_load_authority, build)
     return loaded.authority
+
+
+async def load_sealed_authorities(
+    root: Path, home: Path, seal: Seal
+) -> dict[str, Authority | Failed]:
+    """Every authority the seal's record names, as the seal's own tree
+    lists it: the files under `authorities/<name>/` in that tree, read
+    through the store with the data root as the fallback, rebuilt under
+    the scratch space and loaded from there, so that a proof is checked
+    with the key or chain in force when it was made, whatever the
+    directory holds today. Only the `authorities/` part of the tree is
+    read. An authority the tree does not list or that does not load is
+    Failed with the reason, and the others are unaffected."""
+    inside = home_relative_to_root(root, home)
+    listed = await read_subtree(
+        object_store(home), seal.record.tree, str(inside / AUTHORITIES_DIR)
+    )
+    await asyncio.to_thread(_clear_scratch, home)
+    authorities: dict[str, Authority | Failed] = {}
+    for name in seal.record.authorities:
+        prefix = f"{inside / AUTHORITIES_DIR / check_path_component(name)}/"
+        try:
+            authorities[name] = await _load_sealed_authority(
+                root, home, seal, listed, prefix, name
+            )
+        except VaultError as error:
+            authorities[name] = Failed(str(error))
+    return authorities
 
 
 async def create_authority(

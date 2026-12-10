@@ -9,15 +9,8 @@ commits; an item leaves this file when it lands.
 
 ## Phase 1: records and seals
 
-- `state/state.yaml` in place of `state/HEAD`: `head`, the newest seal's
-  name, and `pending`, the names of the seals with a proof still pending,
-  written together as the last step of sealing and rewritten by `seal
-  complete` and `seal abandon`, so that the pending seals are found
-  without listing `seals/`. The file always exists once seal 1 does;
-  missing or malformed it is a critical error that nothing recovers, and
-  the layout document says how to restore it by hand. `check` reports a
-  pending list that disagrees with the directories. Status shows how many
-  seals are pending.
+- `check vault` reports a `pending` list in `state/state.yaml` that
+  disagrees with the proof directories it walks.
 - One terminal formatter for every command: segments separated by blank
   lines, headings, one colour palette, green for added and complete,
   yellow for changed and pending, red for deleted, failed and findings,
@@ -94,8 +87,9 @@ commits; an item leaves this file when it lands.
   Reading every log once a year is accepted until a business measures it
   slow.
 - `verify --backup PATH` and `backup --check`.
-- Recovering a lost `state/HEAD` from the seal directories and the chain,
-  which is a critical error until then.
+- Recovering a lost `state/state.yaml` from the seal directories and the
+  chain, which is a critical error until then, restored by hand from the
+  format the layout document gives.
 
 ## Rejected
 
@@ -136,5 +130,6 @@ Alternatives considered and dropped, so that nobody re-derives them.
 - Treating taxtool's own files as exempt from classification: it would
   break the rule that an edited master file is amended. `init` seals
   `.tax/` alone instead, as the baseline.
-- Reading the stat cache or HEAD from the seal directories at each run:
-  the vault's state is its own under `state/`, and no seal lists it.
+- Reading the stat cache or the newest seal from the seal directories at
+  each run: the vault's state is its own under `state/`, and no seal
+  lists it.

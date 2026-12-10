@@ -76,10 +76,11 @@ return to the repository once the tool can produce it.
 - No step takes time or space linear in the size of the business
   directory, of `.tax/` or of the vault, separately or combined, except
   the scan for changed files. No listing of `seals/`, no reading of
-  every log, no manifest held for its own sake: the newest seal is one
-  read of HEAD, the seals are walked one at a time down their `previous`
-  links, and a command whose purpose is the whole history, `check
-  vault` or `log`, streams it seal by seal.
+  every log, no manifest held for its own sake: the newest seal and the
+  pending ones are one read of `state/state.yaml`, the seals are walked
+  one at a time down their `previous` links, and a command whose
+  purpose is the whole history, `check vault` or `log`, streams it seal
+  by seal.
 - Python is 3.13 from MacPorts (`/opt/local/bin/python3`). The system
   `/usr/bin/python3` is 3.9 and must not be used.
 

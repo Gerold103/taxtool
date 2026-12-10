@@ -148,15 +148,19 @@ async def write_tree(store: ObjectStore, manifest: Manifest) -> Digest:
     return await _write_listing(store, _nest_paths(manifest))
 
 
-async def _read_listing(
-    store: ObjectStore, digest: Digest, prefix: str, files: dict[str, Digest]
-) -> None:
+async def _read_tree_object(store: ObjectStore, digest: Digest) -> Tree:
     data = await store.get(digest)
     try:
         text = data.decode()
     except UnicodeDecodeError as error:
         raise VaultError(f"tree object {digest.sha256} is not UTF-8") from error
-    tree = Tree.from_yaml(text)
+    return Tree.from_yaml(text)
+
+
+async def _read_listing(
+    store: ObjectStore, digest: Digest, prefix: str, files: dict[str, Digest]
+) -> None:
+    tree = await _read_tree_object(store, digest)
     for name, entry in tree.entries.items():
         path = prefix + name
         if entry.kind is EntryKind.TREE:
@@ -169,4 +173,23 @@ async def read_tree(store: ObjectStore, root: Digest) -> Manifest:
     """Rebuild the Manifest below a root tree, checking every object."""
     files: dict[str, Digest] = {}
     await _read_listing(store, root, "", files)
+    return Manifest(files)
+
+
+async def read_subtree(store: ObjectStore, root: Digest, path: str) -> Manifest:
+    """The files below the directory `path` of the tree at `root`, keyed
+    by their full paths as `read_tree` keys them, reading only the
+    listings on the way down to `path` and below it. Empty when the tree
+    has no such directory, so that a caller asking for a directory that
+    was not there gets the same answer as for an empty one."""
+    digest = root
+    prefix = ""
+    for name in check_relpath(path).split("/"):
+        entry = (await _read_tree_object(store, digest)).entries.get(name)
+        if entry is None or entry.kind is not EntryKind.TREE:
+            return Manifest()
+        digest = entry.digest
+        prefix += name + "/"
+    files: dict[str, Digest] = {}
+    await _read_listing(store, digest, prefix, files)
     return Manifest(files)

@@ -52,7 +52,8 @@ or the directory was damaged; nothing in it is a record.
 Prints the newest seal with its time and the phase of each of its
 proofs, complete, pending, abandoned or missing, read from the files in
 the proof directories and not verified, since `status` is offline and
-cheap and `tax check` verifies. Then the failure state, if anything
+cheap and `tax check` verifies; then the seals the vault lists as
+still having a pending proof, if any. Then the failure state, if anything
 under `.tax/logs/` differs from the last seal without a staged
 amendment, with the files and the way out, and nothing else; otherwise
 the staged entries with their files, the staged removals, amendments and
@@ -242,14 +243,17 @@ reason. The stage is emptied only after the seal succeeds.
 
     tax seal complete [SEAL]
 
-Asks the authorities of one seal, or of every seal, to finish their
-pending proofs, and prints what each said. Abandoned proofs are reported
-and not asked.
+Asks the authorities of one seal, or of every seal the vault lists as
+pending, to finish their pending proofs, and prints what each said.
+Abandoned proofs are reported and not asked. A seal leaves the pending
+list once none of its proofs is pending; a seal whose completion failed
+stays on it.
 
     tax seal abandon SEAL AUTHORITY --why TEXT
 
 Gives up one proof of one seal by writing the marker file next to it,
-after which `complete` and `check` report it as abandoned.
+after which `complete` and `check` report it as abandoned, and the seal
+leaves the pending list if nothing else of it is pending.
 
 ## Reading
 

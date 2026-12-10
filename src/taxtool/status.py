@@ -31,6 +31,7 @@ from vault.seal import (
     Seal,
     authorities_by_name,
     read_proof_phases,
+    read_vault_state,
 )
 from vault.verify import changes_since_newest
 
@@ -45,10 +46,13 @@ class BusinessStatus:
     that follow: `failure`, the unstaged ones under `.tax/logs/`;
     `unclassified`, the unstaged ones elsewhere; `stale`, the staged items
     whose files changed since staging. `vault_events` are the vault's own
-    and need nothing."""
+    and need nothing. `pending_seals` are the seals the vault's state
+    lists as still having a pending proof, which `tax seal complete`
+    finishes."""
 
     newest: Seal
     proofs: Mapping[str, ProofPhase | Abandoned | Failed]
+    pending_seals: tuple[int, ...]
     stage: Stage
     all_changes: list[FileEvent]
     failure: list[FileEvent]
@@ -130,6 +134,7 @@ async def read_status(root: Path) -> BusinessStatus:
             f"{root} has no seal: tax init makes the first one, so the vault "
             f"under {home} is damaged"
         )
+    state = await read_vault_state(home)
     stage = await load_stage(root)
     staged_paths = stage.paths()
     all_changes: list[FileEvent] = []
@@ -146,6 +151,7 @@ async def read_status(root: Path) -> BusinessStatus:
     return BusinessStatus(
         newest,
         await _proof_phases(home, newest),
+        () if state is None else state.pending,
         stage,
         all_changes,
         failure,

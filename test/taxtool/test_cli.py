@@ -327,11 +327,9 @@ async def test_seal_commands_print_the_seal_and_its_proofs(
         "Abandoned the proof of seal 1 by local: test\n"
     )
     assert await main(["seal", "complete"]) == 0
-    assert capsys.readouterr().out.splitlines() == [
-        "Seal 1: local abandoned",
-        "Seal 2: local complete",
-        "Seal 3: local complete",
-    ]
+    assert capsys.readouterr().out == "No seal has a pending proof.\n"
+    assert await main(["seal", "complete", "1"]) == 0
+    assert capsys.readouterr().out == "Seal 1: local abandoned\n"
 
 
 async def test_authority_commands_print_what_they_did(

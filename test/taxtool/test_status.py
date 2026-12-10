@@ -18,7 +18,8 @@ from vault.events import (
     FileDeleted,
     FileMoved,
 )
-from vault.seal import Failed, abandon_proof, head_file, proof_dir
+from vault.proofs import abandon_proof
+from vault.seal import Failed, proof_dir, state_file
 
 CONTRACT = "docs/contract.pdf"
 PLANTED_LOG = ".tax/logs/2026/12/05/log_000001.yaml"
@@ -48,6 +49,7 @@ async def test_after_init_the_owners_files_are_unclassified(
     status = await read_status(business)
     assert status.newest.id == 1
     assert status.proofs == {"local": ProofPhase.COMPLETE}
+    assert status.pending_seals == ()
     assert status.failure == []
     assert status.unclassified == [FileAdded(CONTRACT)]
     assert status.vault_events == []
@@ -104,7 +106,9 @@ async def test_a_log_no_seal_made_is_the_failure_state(business: Path) -> None:
 
 async def test_the_vaults_own_events_are_kept_apart(business: Path) -> None:
     await seal_everything(business, LATER)
-    await abandon_proof(vault_home(business), 1, "local", LATER, "testing")
+    await abandon_proof(
+        business, vault_home(business), 1, "local", LATER, "testing"
+    )
     (vault_home(business) / "authorities" / "local" / "note").write_text("x")
     status = await read_status(business)
     assert status.unclassified == []
@@ -153,7 +157,7 @@ async def test_without_a_seal_the_vault_is_damaged(business: Path) -> None:
     shutil.rmtree(vault_home(business) / "seals")
     with pytest.raises(VaultError, match="seal 1: no record"):
         await read_status(business)
-    head_file(vault_home(business)).unlink()
+    state_file(vault_home(business)).unlink()
     with pytest.raises(TaxError, match="has no seal"):
         await read_status(business)
 

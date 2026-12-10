@@ -41,16 +41,16 @@ from vault.events import (
 )
 from vault.hashing import digest_bytes
 from vault.manifest import Manifest
+from vault.proofs import abandon_proof, complete_proofs
 from vault.seal import (
     VAR_DIR,
     Failed,
     Seal,
-    abandon_proof,
-    complete_proofs,
+    VaultState,
     create_seal,
-    head_file,
     object_store,
     proof_dir,
+    state_file,
 )
 from vault.tree import read_tree
 from vault.verify import (
@@ -203,7 +203,9 @@ async def test_an_older_seals_proof_abandoned_later_is_no_event(
 ) -> None:
     await create_seal(root, home, [local_authority, ots_authority], NOW)
     await create_seal(root, home, [local_authority], LATER)
-    abandoned = await abandon_proof(home, 1, "ots", LATER, "calendar gone")
+    abandoned = await abandon_proof(
+        root, home, 1, "ots", LATER, "calendar gone"
+    )
     _, events = await changes_since_newest(root, home)
     assert events == []
     verification = await verify_history(root, home)
@@ -325,7 +327,7 @@ async def test_a_seal_beyond_head_is_not_seen_by_the_walk(
     await create_seal(root, home, [local_authority], NOW)
     append_to_log(root)
     await create_seal(root, home, [local_authority], LATER)
-    head_file(home).write_text("000001\n")
+    state_file(home).write_text(VaultState(1, ()).to_yaml())
     newest, events = await changes_since_newest(root, home)
     assert newest is not None
     assert newest.id == 1
@@ -344,7 +346,7 @@ async def test_a_lost_or_wrong_head_is_a_finding_and_an_error(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
     await create_seal(root, home, [local_authority], NOW)
-    head_file(home).write_text("000007\n")
+    state_file(home).write_text(VaultState(7, ()).to_yaml())
     verification = await verify_history(root, home)
     [finding] = verification.findings
     assert finding.seal_id == 7
@@ -352,15 +354,15 @@ async def test_a_lost_or_wrong_head_is_a_finding_and_an_error(
     assert verification.seals == []
     with pytest.raises(VaultError, match="no record"):
         await changes_since_newest(root, home)
-    head_file(home).unlink()
+    state_file(home).unlink()
     verification = await verify_history(root, home)
     [finding] = verification.findings
     assert finding.seal_id is None
-    assert "HEAD is missing: the newest seal is unknown" in finding.what
+    assert "is missing: the newest seal is unknown" in finding.what
     assert verification.seals == []
-    with pytest.raises(VaultError, match="HEAD is missing"):
+    with pytest.raises(VaultError, match="is missing: the newest seal"):
         await changes_since_newest(root, home)
-    with pytest.raises(VaultError, match="HEAD is missing"):
+    with pytest.raises(VaultError, match="is missing: the newest seal"):
         await create_seal(root, home, [local_authority], LATER)
 
 
@@ -439,7 +441,9 @@ async def test_an_unreadable_tree_keeps_an_abandoned_proof_abandoned(
 ) -> None:
     first = await create_seal(root, home, [local_authority, ots_authority], NOW)
     await create_seal(root, home, [local_authority], LATER)
-    abandoned = await abandon_proof(home, 1, "ots", LATER, "calendar gone")
+    abandoned = await abandon_proof(
+        root, home, 1, "ots", LATER, "calendar gone"
+    )
     object_store(home).path(first.seal.record.tree.sha256).unlink()
     verification = await verify_history(root, home)
     proofs = verification.seals[0].proofs

@@ -15,7 +15,7 @@ to the application.
       var/objects/                    a blob before it is renamed in
       var/seals/new/                  the seal being made
       var/authorities/<name>/         an authority being built or rebuilt
-      state/HEAD                      the newest seal's directory name
+      state/state.yaml                the newest seal, the pending seals
       state/cache                     stat cache of the last scan
 
 The vault works with three kinds of things. A blob is a piece of content
@@ -139,8 +139,9 @@ that directories sort. `seal.yaml` is the record:
     - ots
 
 `id` is the seal's directory name. On disk a seal is always named that
-way, in `id`, in `previous` and in HEAD, so that the form can change
-later while existing vaults stay readable; in memory it is a number.
+way, in `id`, in `previous` and in the state file, so that the form can
+change later while existing vaults stay readable; in memory it is a
+number.
 `tree` names the root tree object of the data root as scanned at that
 moment. `previous` names the seal before this one by its directory name
 and by the hash of its record, `null` for seal 1: the hash makes the
@@ -178,13 +179,14 @@ one must accept the root hash, complete or pending; if none does, the
 error names every failure and the attempt stays in the scratch space
 until the next use wipes it, so `seals/` never holds a seal without a
 proof attempt behind it. Then two renames: `var/seals/new/` becomes
-`seals/<NNNNNN>/`, and `state/HEAD` is written. A seal is complete
-exactly when HEAD names it or a later one. A crash between the two
-renames leaves a complete directory that HEAD does not name; the next
-sealing finds its name taken and refuses, saying so, and the owner
-either removes the directory or, after `check seal` on it, writes its
-name into HEAD. Nothing else looks for such a directory, since nothing
-lists `seals/`.
+`seals/<NNNNNN>/`, and `state/state.yaml` is written, naming the new
+seal as the newest and, if any of its proofs came back pending, as
+pending. A seal is complete exactly when the state names it or a later
+one. A crash between the two renames leaves a complete directory the
+state does not name; the next sealing finds its name taken and refuses,
+saying so, and the owner either removes the directory or, after `check
+seal` on it, writes its name as `head`. Nothing else looks for such a
+directory, since nothing lists `seals/`.
 
 `seals/<NNNNNN>/proof/<authority>/` holds what the named authority wrote,
 one directory per name in the record's `authorities`. By type:
@@ -236,12 +238,33 @@ authority removed and which makes nothing unverifiable.
 `state/` holds what the vault knows about itself between runs, and
 nothing in it is a record; no seal covers it.
 
-`HEAD` holds the directory name of the newest seal, `000003`, so that
-finding it is one small read and not a listing of `seals/`, and every
-walk over the seals starts there and follows each record's `previous`.
-It is written as `HEAD.tmp` renamed into place, as the last step of
-sealing. HEAD missing while seals exist is a critical error: the newest
-seal is then unknown, and it is not recovered automatically.
+`state.yaml` holds the two things about the seals that a listing of
+`seals/` would otherwise be needed for:
+
+    head: '000003'
+    pending:
+    - '000002'
+
+`head` is the directory name of the newest seal, so that finding it is
+one small read, and every walk over the seals starts there and follows
+each record's `previous`. `pending` names every seal with a proof still
+pending, so that finishing them is a matter of those directories alone.
+The file is written as `state.yaml.tmp` renamed into place: as the last
+step of sealing, with the new seal as `head` and added to `pending` when
+any of its proofs came back pending; and after completing or abandoning
+a proof, dropping a seal from `pending` once none of its proofs is
+pending any more. A proof whose completion failed, for an authority that
+is not configured or did not answer, keeps its seal pending.
+
+The file exists from seal 1 on. Missing or malformed while `seals/`
+exists, it is a critical error: the newest seal is unknown, nothing
+reads `seals/` to guess it, and nothing recovers it. The format above is
+the whole of it, so it is restored by hand: `head` is the highest
+directory name under `seals/`, unless that directory is a seal whose
+last step did not finish, which `check seal` on it tells; `pending`
+lists the seals whose proofs `check seal` reports as pending. `check
+vault` reports a `pending` list that disagrees with the proof
+directories it walks.
 
 `cache` holds, for every file of the last scan, its size, modification
 time and hash, so that an unchanged file is not hashed again. It is
@@ -294,10 +317,11 @@ the names of the files in its directory without verifying anything, so
 that a status can be shown offline and cheaply; whether a proof holds is
 verification's question.
 
-Verification walks from HEAD down the `previous` links, each a directory
-by name, and lists nothing; a directory the links do not name is not
-seen. It reports findings about the whole: HEAD missing, a record
-missing, unreadable or naming the wrong id, a chain link whose
+Verification walks from the newest seal the state names down the
+`previous` links, each a directory by name, and lists nothing; a
+directory the links do not name is not seen. It reports findings about
+the whole: the state file missing or unreadable, a record missing,
+unreadable or naming the wrong id, a chain link whose
 `previous` does not match the record before it, a proof file the next
 record lists that is gone or altered, a tree object missing or corrupt,
 a blob missing or corrupt; and for every proof what the authority's type

@@ -13,6 +13,7 @@ from vault.tree import (
     Tree,
     TreeEntry,
     check_path_component,
+    read_subtree,
     read_tree,
     write_tree,
 )
@@ -39,6 +40,45 @@ async def test_write_then_read_round_trips(store: ObjectStore) -> None:
     )
     root = await write_tree(store, manifest)
     assert await read_tree(store, root) == manifest
+
+
+async def test_subtree_reads_only_the_listings_on_its_path(
+    store: ObjectStore,
+) -> None:
+    manifest = Manifest(
+        {
+            "config.yaml": A,
+            "docs/2026/inv-001.pdf": B,
+            "docs/2026/inv-001.txt": C,
+            "docs/2025/old.pdf": A,
+            "log/log_00001.yaml": A,
+        }
+    )
+    root = await write_tree(store, manifest)
+    below = await read_subtree(store, root, "docs/2026")
+    assert below == Manifest(
+        {"docs/2026/inv-001.pdf": B, "docs/2026/inv-001.txt": C}
+    )
+    assert await read_subtree(store, root, "docs") == Manifest(
+        {p: d for p, d in manifest.files.items() if p.startswith("docs/")}
+    )
+    assert await read_subtree(store, root, "missing") == Manifest()
+    assert await read_subtree(store, root, "config.yaml") == Manifest()
+
+    # Only the listings on the way to docs/2026 are read: with those of
+    # docs/2025 and log/ deleted from the store, the subtree still reads
+    # while the whole tree does not.
+    top = Tree.from_yaml((await store.get(root)).decode())
+    docs = Tree.from_yaml(
+        (await store.get(top.entries["docs"].digest)).decode()
+    )
+    for listing in (docs.entries["2025"], top.entries["log"]):
+        path = store.path(listing.digest.sha256)
+        os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+        path.unlink()
+    assert await read_subtree(store, root, "docs/2026") == below
+    with pytest.raises(VaultError, match="no object"):
+        await read_tree(store, root)
 
 
 async def test_root_is_the_digest_of_the_root_listing(

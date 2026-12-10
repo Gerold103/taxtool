@@ -28,7 +28,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from vault.authorities.config import load_sealed_authority
+from vault.authorities.config import load_sealed_authorities
 from vault.errors import VaultError
 from vault.events import Event, classify_changes
 from vault.hashing import Digest, digest_file
@@ -49,7 +49,7 @@ from vault.seal import (
     object_store,
     proof_dir,
     read_abandoned_marker,
-    read_head,
+    read_vault_state,
     unsealed_paths,
 )
 
@@ -59,7 +59,7 @@ class Finding:
     """Something wrong with the seals as a whole, at one seal: a missing
     directory, an unreadable record, a broken chain link, a tree that
     cannot be read from the store. `seal_id` is None for a finding about
-    the vault itself, such as a missing HEAD."""
+    the vault itself, such as a missing state file."""
 
     seal_id: int | None
     what: str
@@ -98,18 +98,20 @@ async def verify_proofs(
     offline with the authority as the seal's own tree lists it, so that
     nothing in the authorities directory today bears on the result."""
     seal = sealed.seal
+    authorities = await load_sealed_authorities(root, home, seal)
     proofs: dict[str, ProofStatus] = {}
-    for name in seal.record.authorities:
+    for name, authority in authorities.items():
         directory = proof_dir(seal, name)
         marker = await asyncio.to_thread(read_abandoned_marker, directory)
         if marker is not None:
             proofs[name] = marker
-            continue
-        try:
-            authority = await load_sealed_authority(root, home, sealed, name)
-            proofs[name] = await authority.verify(seal.root, directory)
-        except VaultError as error:
-            proofs[name] = Failed(str(error))
+        elif isinstance(authority, Failed):
+            proofs[name] = authority
+        else:
+            try:
+                proofs[name] = await authority.verify(seal.root, directory)
+            except VaultError as error:
+                proofs[name] = Failed(str(error))
     return SealStatus(seal, proofs)
 
 
@@ -318,19 +320,21 @@ class _Verifier:
 async def verify_history(
     root: Path, home: Path, exclude: Collection[str] = ()
 ) -> Verification:
-    """Walk from HEAD down the chain of `previous` links, checking every
-    seal met, every link, every blob the seals' trees list and every
-    proof offline, and report the changes since the newest seal whose
-    tree could be read. Nothing lists `seals/`: a directory the chain
-    does not name is not seen, and one beyond HEAD is refused by the
-    next sealing."""
+    """Walk from the newest seal the state names down the chain of
+    `previous` links, checking every seal met, every link, every blob the
+    seals' trees list and every proof offline, and report the changes
+    since the newest seal whose tree could be read. Nothing lists
+    `seals/`: a directory the chain does not name is not seen, and one
+    beyond the newest is refused by the next sealing."""
     verifier = _Verifier(root, home, object_store(home))
+    seal = None
     try:
-        head = await asyncio.to_thread(read_head, home)
+        state = await read_vault_state(home)
     except VaultError as error:
         verifier.findings.append(Finding(None, str(error)))
-        head = None
-    seal = None if head is None else await verifier.load(head)
+    else:
+        if state is not None:
+            seal = await verifier.load(state.head)
     while seal is not None:
         await verifier.verify(seal)
         seal = await verifier.before(seal)

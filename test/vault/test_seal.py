@@ -1,3 +1,4 @@
+import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from vault.errors import VaultError
 from vault.events import FileChanged, classify_changes
 from vault.hashing import digest_bytes, digest_file
 from vault.manifest import Manifest
+from vault.proofs import abandon_proof, complete_proofs
 from vault.scan import compare_manifests, scan_files
 from vault.seal import (
     ABANDONED_FILE,
@@ -29,18 +31,17 @@ from vault.seal import (
     Failed,
     PreviousSeal,
     SealRecord,
-    abandon_proof,
+    VaultState,
     cache_file,
-    complete_proofs,
     copy_files_into_store,
     create_seal,
-    head_file,
     latest_seal,
     load_seal,
     object_store,
     proof_dir,
     read_proof_phases,
-    seal_ids,
+    read_state,
+    state_file,
     unsealed_paths,
 )
 
@@ -86,7 +87,7 @@ async def test_tree_covers_data_and_home_but_not_store_scratch_and_cache(
         ".app/.vault/authorities/local/key",
     }
     assert cache_file(home).is_file()
-    assert head_file(home).read_text() == "000001\n"
+    assert state_file(home).read_text() == "head: '000001'\npending: []\n"
     assert len(list(object_store(home))) > 0
 
 
@@ -145,7 +146,7 @@ async def test_second_seal_chains_to_the_first_and_lists_its_proofs(
     assert second.seal.record.previous == PreviousSeal(
         1, first.seal.root, {f"local/{TOKEN_FILE}": await digest_file(token)}
     )
-    assert head_file(home).read_text() == "000002\n"
+    assert read_state(home) == VaultState(2, ())
     assert (await latest_seal(home)) == second.seal
     manifest = await tree.read_tree(object_store(home), second.seal.record.tree)
     assert not any(p.startswith(".app/.vault/seals/") for p in manifest.files)
@@ -169,18 +170,18 @@ async def test_a_seal_is_built_in_scratch_and_a_failed_one_stays_there(
     assert status.seal.dir == home / SEALS_DIR / "000001"
 
 
-async def test_a_seal_head_does_not_name_blocks_the_next_one(
+async def test_a_seal_the_state_does_not_name_blocks_the_next_one(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
-    """A crash between placing the directory and writing HEAD leaves a
-    complete seal that HEAD does not name; the owner decides about it."""
+    """A crash between placing the directory and writing the state leaves
+    a complete seal the state does not name; the owner decides about it."""
     await create_seal(root, home, [local_authority], NOW)
     second = await create_seal(root, home, [local_authority], LATER)
-    head_file(home).write_text("000001\n")
+    state_file(home).write_text(VaultState(1, ()).to_yaml())
     with pytest.raises(VaultError, match="whose last step did not finish"):
         await create_seal(root, home, [local_authority], LATER)
     assert (second.seal.dir / "seal.yaml").is_file()
-    assert head_file(home).read_text() == "000001\n"
+    assert read_state(home) == VaultState(1, ())
 
 
 async def test_exclude_leaves_paths_out_of_the_tree(
@@ -194,25 +195,54 @@ async def test_exclude_leaves_paths_out_of_the_tree(
     assert not any(p.startswith("docs/") for p in manifest.files)
 
 
-async def test_ids_latest_and_load(
+async def test_latest_and_load(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
-    assert seal_ids(home) == []
+    assert read_state(home) is None
     assert await latest_seal(home) is None
     await create_seal(root, home, [local_authority], NOW)
     await create_seal(root, home, [local_authority], LATER)
-    assert seal_ids(home) == [1, 2]
     newest = await latest_seal(home)
     assert newest is not None and newest.id == 2
     assert (await load_seal(home, 1)).record.time == NOW
 
 
-def test_ids_ignores_other_entries(home: Path) -> None:
-    seals = home / "seals"
-    for name in ["000001", "1", "abc", "0000012"]:
-        (seals / name).mkdir(parents=True)
-    (seals / "000003").write_text("a file, not a seal\n")
-    assert seal_ids(home) == [1]
+def test_state_round_trips_and_is_readable_by_hand() -> None:
+    state = VaultState(7, (3, 5))
+    assert state.to_yaml() == (
+        "head: '000007'\npending:\n- '000003'\n- '000005'\n"
+    )
+    assert VaultState.from_yaml(state.to_yaml(), "state") == state
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("", "must be a mapping"),
+        ("a: [", "not YAML"),
+        ("head: '000001'\n", "must be a mapping"),
+        ("pending: []\n", "head: must name a seal directory"),
+        ("head: 1\npending: []\n", "head: must name a seal directory"),
+        ("head: '000001'\npending: [1]\n", "pending: must name a seal"),
+    ],
+)
+def test_malformed_state_is_rejected(text: str, message: str) -> None:
+    with pytest.raises(VaultError, match=message):
+        VaultState.from_yaml(text, "state")
+
+
+async def test_a_lost_or_broken_state_is_a_critical_error(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    await create_seal(root, home, [local_authority], NOW)
+    state_file(home).unlink()
+    with pytest.raises(VaultError, match="is missing: the newest seal"):
+        read_state(home)
+    with pytest.raises(VaultError, match="is missing: the newest seal"):
+        await create_seal(root, home, [local_authority], LATER)
+    state_file(home).write_text("head: nope\n")
+    with pytest.raises(VaultError, match="must be a mapping"):
+        await latest_seal(home)
 
 
 async def test_create_needs_an_authority(root: Path, home: Path) -> None:
@@ -225,7 +255,7 @@ async def test_duplicate_authority_names_are_rejected(
 ) -> None:
     with pytest.raises(VaultError, match="two authorities"):
         await create_seal(root, home, [local_authority, local_authority], NOW)
-    assert seal_ids(home) == []
+    assert not (home / SEALS_DIR).exists()
 
 
 async def test_authority_name_must_be_one_path_component(
@@ -262,9 +292,8 @@ async def test_no_accepting_authority_leaves_no_seal(
     with pytest.raises(VaultError, match="no authority accepted") as info:
         await create_seal(root, home, [broken_authority], NOW)
     assert "broken: authority broken: cannot read hex key" in str(info.value)
-    assert seal_ids(home) == []
     assert not (home / "seals").exists()
-    assert not head_file(home).exists()
+    assert not state_file(home).exists()
 
 
 async def test_one_failing_authority_is_reported_and_kept(
@@ -408,7 +437,7 @@ async def test_abandon_writes_a_marker_that_complete_reports(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
     status = await create_seal(root, home, [local_authority], NOW)
-    marker = await abandon_proof(home, 1, "local", LATER, "key lost")
+    marker = await abandon_proof(root, home, 1, "local", LATER, "key lost")
     assert marker == Abandoned(LATER, "key lost")
     path = proof_dir(status.seal, "local") / ABANDONED_FILE
     assert yaml.safe_load(path.read_text()) == {
@@ -416,7 +445,7 @@ async def test_abandon_writes_a_marker_that_complete_reports(
         "why": "key lost",
     }
     assert is_read_only(path)
-    [report] = await complete_proofs(home, [local_authority])
+    [report] = await complete_proofs(home, [local_authority], 1)
     assert report.proofs == {"local": marker}
 
 
@@ -425,21 +454,21 @@ async def test_abandon_refuses_bad_requests(
 ) -> None:
     await create_seal(root, home, [local_authority], NOW)
     with pytest.raises(VaultError, match="needs a reason"):
-        await abandon_proof(home, 1, "local", LATER, "  ")
+        await abandon_proof(root, home, 1, "local", LATER, "  ")
     with pytest.raises(VaultError, match="did not ask"):
-        await abandon_proof(home, 1, "ots", LATER, "dead")
+        await abandon_proof(root, home, 1, "ots", LATER, "dead")
     with pytest.raises(VaultError, match="no record"):
-        await abandon_proof(home, 2, "local", LATER, "dead")
-    await abandon_proof(home, 1, "local", LATER, "dead")
+        await abandon_proof(root, home, 2, "local", LATER, "dead")
+    await abandon_proof(root, home, 1, "local", LATER, "dead")
     with pytest.raises(VaultError, match="already exists"):
-        await abandon_proof(home, 1, "local", LATER, "dead again")
+        await abandon_proof(root, home, 1, "local", LATER, "dead again")
 
 
 async def test_complete_reports_an_unconfigured_authority(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
     await create_seal(root, home, [local_authority], NOW)
-    [report] = await complete_proofs(home, [])
+    [report] = await complete_proofs(home, [], 1)
     assert report.proofs == {
         "local": Failed("authority 'local' is not configured")
     }
@@ -489,26 +518,70 @@ async def test_proof_phases_report_abandoned_and_missing_proofs(
     assert await read_proof_phases(status.seal, named) == {
         "local": Failed("no proof")
     }
-    marker = await abandon_proof(home, 1, "local", LATER, "key lost")
+    marker = await abandon_proof(root, home, 1, "local", LATER, "key lost")
     assert await read_proof_phases(status.seal, named) == {"local": marker}
 
 
-async def test_complete_one_seal_or_all(
-    root: Path, home: Path, local_authority: LocalHmacAuthority
+async def test_complete_works_on_the_pending_list_or_one_seal(
+    root: Path,
+    home: Path,
+    local_authority: LocalHmacAuthority,
+    ots_authority: OpenTimestampsAuthority,
+    calendar: LocalCalendar,
+    explorer: LocalExplorer,
 ) -> None:
+    """Without a seal id, `complete` reads the state's pending list and
+    nothing else; a seal leaves the list once nothing of it is pending."""
     await create_seal(root, home, [local_authority], NOW)
+    await create_seal(root, home, [local_authority, ots_authority], LATER)
     await create_seal(root, home, [local_authority], LATER)
-    assert [
-        s.seal.id for s in await complete_proofs(home, [local_authority])
-    ] == [
-        1,
-        2,
-    ]
-    [only] = await complete_proofs(home, [local_authority], 2)
-    assert only.seal.id == 2
+    assert read_state(home) == VaultState(3, (2,))
+    authorities: list[Authority] = [local_authority, ots_authority]
+    [waiting] = await complete_proofs(home, authorities)
+    assert waiting.seal.id == 2
+    assert isinstance(waiting.proofs["ots"], Pending)
+    assert read_state(home) == VaultState(3, (2,))
+
+    explorer.headers[HEIGHT] = calendar.mine(HEIGHT, MINED)
+    [mined] = await complete_proofs(home, authorities)
+    assert mined.proofs == {"local": Complete(LATER), "ots": Complete(MINED)}
+    assert read_state(home) == VaultState(3, ())
+    assert await complete_proofs(home, authorities) == []
+
+    [only] = await complete_proofs(home, authorities, 3)
     assert only.proofs == {"local": Complete(LATER)}
     with pytest.raises(VaultError, match="no record"):
-        await complete_proofs(home, [local_authority], 5)
+        await complete_proofs(home, authorities, 5)
+
+
+async def test_a_failed_completion_keeps_the_seal_pending(
+    root: Path,
+    home: Path,
+    local_authority: LocalHmacAuthority,
+    ots_authority: OpenTimestampsAuthority,
+) -> None:
+    await create_seal(root, home, [local_authority, ots_authority], NOW)
+    [report] = await complete_proofs(home, [local_authority])
+    assert report.proofs["ots"] == Failed("authority 'ots' is not configured")
+    assert read_state(home) == VaultState(1, (1,))
+
+
+async def test_abandon_settles_the_seal_once_nothing_else_is_pending(
+    root: Path,
+    home: Path,
+    local_authority: LocalHmacAuthority,
+    ots_authority: OpenTimestampsAuthority,
+) -> None:
+    """The phases of the other proofs are read with the authorities from
+    the seal's own tree, so no configured authority is involved."""
+    await create_seal(root, home, [local_authority, ots_authority], NOW)
+    await create_seal(root, home, [local_authority, ots_authority], LATER)
+    assert read_state(home) == VaultState(2, (1, 2))
+    await abandon_proof(root, home, 1, "ots", LATER, "calendar gone")
+    assert read_state(home) == VaultState(2, (2,))
+    shutil.rmtree(home / "authorities" / "ots")
+    await abandon_proof(root, home, 2, "ots", LATER, "calendar gone")
+    assert read_state(home) == VaultState(2, ())
 
 
 async def test_pending_proof_completes_once_mined(
@@ -524,6 +597,7 @@ async def test_pending_proof_completes_once_mined(
     )
     assert status.proofs["local"] == Complete(NOW)
     assert isinstance(status.proofs["ots"], Pending)
+    assert read_state(home) == VaultState(1, (1,))
     [report] = await complete_proofs(home, [local_authority, ots_authority])
     assert isinstance(report.proofs["ots"], Pending)
     assert not (proof_dir(status.seal, "ots") / COMPLETE_FILE).exists()
@@ -532,6 +606,7 @@ async def test_pending_proof_completes_once_mined(
     [report] = await complete_proofs(home, [local_authority, ots_authority])
     assert report.proofs == {"local": Complete(NOW), "ots": Complete(MINED)}
     assert (proof_dir(status.seal, "ots") / COMPLETE_FILE).is_file()
+    assert read_state(home) == VaultState(1, ())
 
 
 async def test_a_seals_own_files_are_no_change_against_any_tree(
