@@ -280,7 +280,6 @@ async def test_history_catches_a_rewritten_newest_record(
     failed = sealed.proofs["local"]
     assert isinstance(failed, Failed)
     assert "is for hash" in failed.why
-    assert verification.events == []
 
 
 async def test_status_fails_loudly_on_an_unreadable_newest_tree(
@@ -305,7 +304,6 @@ async def test_history_of_a_clean_chain_has_no_findings(
         {"local": Complete(NOW)},
         {"local": Complete(LATER)},
     ]
-    assert verification.events == []
 
 
 async def test_history_without_seals_is_empty(
@@ -314,7 +312,6 @@ async def test_history_without_seals_is_empty(
     verification = await verify_history(root, home)
     assert verification.seals == []
     assert verification.findings == []
-    assert len(verification.events) == 4
 
 
 async def test_history_reports_a_broken_chain_link(
@@ -332,7 +329,6 @@ async def test_history_reports_a_broken_chain_link(
     assert second.seal.record.previous.sha256 == first.seal.root
     assert isinstance(verification.seals[0].proofs["local"], Failed)
     assert verification.seals[1].proofs == {"local": Complete(LATER)}
-    assert verification.events == []
 
 
 async def test_history_reports_a_first_seal_with_a_previous(
@@ -360,7 +356,6 @@ async def test_history_reports_a_missing_seal(
     assert finding.seal_id == 1
     assert finding.what.startswith("seal 1: no record at ")
     assert [s.seal.id for s in verification.seals] == [2]
-    assert verification.events == []
 
 
 async def test_a_seal_beyond_head_is_not_seen_by_the_walk(
@@ -380,7 +375,6 @@ async def test_a_seal_beyond_head_is_not_seen_by_the_walk(
     verification = await verify_history(root, home)
     assert verification.findings == []
     assert [s.seal.id for s in verification.seals] == [1]
-    assert verification.events == [FileChanged("log/l.yaml")]
     checked = await verify_seal(root, home, 2)
     assert checked.findings == []
     assert checked.status is not None
@@ -456,7 +450,6 @@ async def test_history_reports_an_unreadable_record(
     assert finding.seal_id == 2
     assert "not UTF-8" in finding.what
     assert verification.seals == []
-    assert len(verification.events) == 4
 
 
 async def test_history_reports_an_unreadable_tree(
@@ -471,7 +464,6 @@ async def test_history_reports_an_unreadable_tree(
     assert finding.seal_id == 1
     assert finding.what.startswith("tree: no object")
     assert [s.seal.id for s in verification.seals] == [1, 2]
-    assert verification.events == []
     failed = verification.seals[0].proofs["local"]
     assert isinstance(failed, Failed)
     assert failed.why.startswith("the seal's tree cannot be read: no object")
@@ -628,18 +620,6 @@ async def test_history_reports_a_shared_blob_at_every_seal_listing_it(
     )
 
 
-async def test_history_compares_against_the_newest_readable_tree(
-    root: Path, home: Path, local_authority: LocalHmacAuthority
-) -> None:
-    await create_seal(root, home, [local_authority], NOW)
-    append_to_log(root)
-    second = await create_seal(root, home, [local_authority], LATER)
-    object_store(home).path(second.seal.record.tree.sha256).unlink()
-    verification = await verify_history(root, home)
-    assert [f.seal_id for f in verification.findings] == [2]
-    assert verification.events == [FileChanged("log/l.yaml")]
-
-
 async def test_one_seal_is_verified_like_the_history_does(
     root: Path, home: Path, local_authority: LocalHmacAuthority
 ) -> None:
@@ -768,7 +748,6 @@ async def test_altering_what_an_older_seal_rests_on_fails_its_check(
     assert events == []
     verification = await verify_history(root, home)
     assert any(fragment in f.what for f in verification.findings)
-    assert verification.events == []
 
 
 @pytest.mark.parametrize(
@@ -795,7 +774,6 @@ async def test_deleting_what_an_older_seal_rests_on_fails_its_check(
     assert events == []
     verification = await verify_history(root, home)
     assert any(fragment in f.what for f in verification.findings)
-    assert verification.events == []
 
 
 async def test_an_altered_record_or_proof_fails_the_proof_itself(

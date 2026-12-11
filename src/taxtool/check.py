@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from taxtool.business import unsealed_paths, vault_home
+from taxtool.business import vault_home
 from taxtool.errors import TaxError
 from taxtool.yamlfile import read_yaml_file
 from vault import verify
@@ -177,10 +177,7 @@ def _vault_findings(
 async def check_vault(root: Path) -> list[Finding]:
     """`tax check vault`: the vault's verification of the whole history,
     every seal, chain link, tree, blob and proof."""
-    home = vault_home(root)
-    verification = await verify.verify_history(
-        root, home, await unsealed_paths(root)
-    )
+    verification = await verify.verify_history(root, vault_home(root))
     return _vault_findings(verification.findings, verification.seals)
 
 

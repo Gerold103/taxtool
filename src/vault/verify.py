@@ -9,13 +9,14 @@ proof belongs: a record is protected by its proofs and by the hash the
 next record names, a proof file by the authority's verification and by
 the list the next record carries.
 
-`verify_history` does the same and then checks every seal: the record is
-readable and names the id of its directory, the chain of previous root
-hashes is unbroken from the first seal, every proof file a record lists
-for the seal before it is there with that hash, the tree objects are
-present and intact, every blob a tree lists is present and hashes to its
-name, and the proofs verify offline. Problems with the seals as a whole
-are findings; what each authority says is a status per proof.
+`verify_history` checks every seal: the record is readable and names the
+id of its directory, the chain of previous root hashes is unbroken from
+the first seal, every proof file a record lists for the seal before it
+is there with that hash, the tree objects are present and intact, every
+blob a tree lists is present and hashes to its name, the proofs verify
+offline, and the state's pending list agrees with them. Problems with
+the seals as a whole are findings; what each authority says is a status
+per proof.
 
 A proof is verified with the authority as the seal's own tree lists it,
 its config and material read through the store, so a rotated key or a
@@ -70,12 +71,11 @@ class Finding:
 
 @dataclass(frozen=True)
 class Verification:
-    """Every readable seal with its proof statuses, the findings about
-    the chain, and what changed since the newest readable seal."""
+    """Every readable seal with its proof statuses and the findings about
+    the chain."""
 
     seals: list[SealStatus]
     findings: list[Finding]
-    events: list[Event]
 
 
 async def _changes_since(
@@ -250,9 +250,8 @@ def _listing_findings(
 class _Verifier:
     """The state one walk down the chain accumulates: the blob results
     per hash, since an unchanged file is the same blob in every seal; the
-    findings and statuses; the newest seal whose tree could be read,
-    which is the first one met on the way down; and the pending list the
-    state claims, which every seal met is held against."""
+    findings and statuses; and the pending list the state claims, which
+    every seal met is held against."""
 
     root: Path
     home: Path
@@ -261,7 +260,6 @@ class _Verifier:
     blob_problems: dict[str, str | None] = field(default_factory=dict)
     findings: list[Finding] = field(default_factory=list)
     statuses: list[SealStatus] = field(default_factory=list)
-    newest_with_tree: SealWithTree | None = None
 
     async def read_state(self) -> VaultState | None:
         """The state, its pending list taken over; None before the first
@@ -295,8 +293,6 @@ class _Verifier:
                 seal, f"the seal's tree cannot be read: {error}"
             )
         else:
-            if self.newest_with_tree is None:
-                self.newest_with_tree = with_tree
             self.findings.extend(
                 await _blob_findings(
                     self.store, self.root, with_tree, self.blob_problems
@@ -367,26 +363,22 @@ class _Verifier:
         self.findings.extend(await _listed_proof_findings(seal, before))
         return before
 
-    def report(self, events: list[Event]) -> Verification:
+    def report(self) -> Verification:
         """The walk's result in seal order, oldest first, a finding about
         the vault itself first of all."""
         return Verification(
             sorted(self.statuses, key=lambda s: s.seal.id),
             sorted(self.findings, key=lambda f: f.seal_id or 0),
-            events,
         )
 
 
-async def verify_history(
-    root: Path, home: Path, exclude: Collection[str] = ()
-) -> Verification:
+async def verify_history(root: Path, home: Path) -> Verification:
     """Walk from the newest seal the state names down the chain of
     `previous` links, checking every seal met, every link, every blob the
-    seals' trees list and every proof offline, and report the changes
-    since the newest seal whose tree could be read. Nothing lists
-    `seals/`: a directory the chain does not name is not seen, and one
-    beyond the newest is refused by the next sealing. The state's pending
-    list is held against the proofs met on the way."""
+    seals' trees list and every proof offline, and the state's pending
+    list against the proofs met on the way. Nothing lists `seals/`: a
+    directory the chain does not name is not seen, and one beyond the
+    newest is refused by the next sealing."""
     verifier = _Verifier(root, home, object_store(home))
     state = await verifier.read_state()
     seal = None if state is None else await verifier.load(state.head)
@@ -395,10 +387,7 @@ async def verify_history(
         seal = await verifier.before(seal)
     if state is not None:
         verifier.check_reached(state.head)
-    events = await _changes_since(
-        root, home, verifier.newest_with_tree, exclude
-    )
-    return verifier.report(events)
+    return verifier.report()
 
 
 @dataclass(frozen=True)
@@ -422,4 +411,4 @@ async def verify_seal(root: Path, home: Path, seal_id: int) -> SealVerification:
         await verifier.verify(seal)
         await verifier.before(seal)
     status = verifier.statuses[0] if verifier.statuses else None
-    return SealVerification(status, verifier.report([]).findings)
+    return SealVerification(status, verifier.report().findings)
