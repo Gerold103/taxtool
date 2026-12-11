@@ -67,12 +67,19 @@ async def test_check_master_lists_findings_from_inside_the_directory(
     capsys.readouterr()
     assert await main(["check", "master"]) == 1
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 10
-    assert lines[0] == (
-        "master/addresses.yaml: addresses.office.street: placeholder left "
+    assert len(lines) == 11
+    assert lines[0] == "master"
+    assert lines[1] == (
+        "  master/addresses.yaml: addresses.office.street: placeholder left "
         "from init"
     )
-    assert all("placeholder left from init" in line for line in lines)
+    assert all("placeholder left from init" in line for line in lines[1:])
+    assert await main(["--color=always", "check", "master"]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "\x1b[1mmaster\x1b[0m"
+    assert lines[1].startswith(
+        "  \x1b[31mmaster/addresses.yaml: addresses.office.street\x1b[0m: "
+    )
 
 
 async def test_check_without_findings_says_so(
@@ -88,7 +95,7 @@ async def test_check_without_findings_says_so(
     capsys.readouterr()
     assert await main(["check"]) == 0
     assert capsys.readouterr().out == (
-        "master: no findings\nlaw: no findings\nvault: no findings\n"
+        "master: no findings\n\nlaw: no findings\n\nvault: no findings\n"
     )
 
 
@@ -105,8 +112,9 @@ async def test_check_runs_every_check_and_reports_each(
     assert capsys.readouterr().out == "law: no findings\n"
     assert await main(["check"]) == 1
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0].startswith("master/addresses.yaml: ")
-    assert lines[-2:] == ["law: no findings", "vault: no findings"]
+    assert lines[0] == "master"
+    assert lines[1].startswith("  master/addresses.yaml: ")
+    assert lines[-4:] == ["", "law: no findings", "", "vault: no findings"]
     assert await main(["check", "seal", "1"]) == 0
     assert capsys.readouterr().out == "seal 1: no findings\n"
     assert await main(["check", "seal"]) == 1
@@ -114,7 +122,9 @@ async def test_check_runs_every_check_and_reports_each(
     assert await main(["check", "vault", "1"]) == 1
     assert "only check seal takes a seal id" in capsys.readouterr().err
     assert await main(["check", "seal", "4"]) == 1
-    assert capsys.readouterr().out.startswith("seal 4: seal 4: no record at ")
+    assert capsys.readouterr().out.startswith(
+        "seal 4\n  seal 4: seal 4: no record at "
+    )
 
 
 async def test_check_outside_a_business_directory_fails(
@@ -140,16 +150,22 @@ async def test_status_prints_the_seal_and_the_changes(
     first = capsys.readouterr().out.splitlines()
     assert first[0].startswith("Seal 1 of 20")
     assert first[0].endswith(": local complete")
-    assert first[1:] == ["Nothing to classify."]
+    assert first[1:] == ["", "Nothing to classify."]
     (root / "docs").mkdir()
     (root / "docs" / "inv.pdf").write_bytes(b"%PDF-1.7\n")
     (root / ".tax" / "master" / "business.yaml").write_text("version: 1\n")
     assert await main(["status"]) == 0
     assert capsys.readouterr().out.splitlines()[1:] == [
-        "Unclassified changes:",
+        "",
+        "Unclassified changes",
         "  added    docs/inv.pdf  (tax add)",
         "  changed  .tax/master/business.yaml  (tax amend)",
     ]
+    assert await main(["--color=always", "status"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].endswith(": \x1b[32mlocal complete\x1b[0m")
+    assert lines[2] == "\x1b[1mUnclassified changes\x1b[0m"
+    assert lines[3] == "  \x1b[31madded    docs/inv.pdf  (tax add)\x1b[0m"
 
 
 async def test_status_reports_the_failure_state_and_fails(
@@ -166,15 +182,16 @@ async def test_status_reports_the_failure_state_and_fails(
     capsys.readouterr()
     assert await main(["status"]) == 1
     lines = capsys.readouterr().out.splitlines()
-    assert lines[1] == (
+    assert lines[1] == ""
+    assert lines[2] == (
         "Failure state: .tax/logs/ differs from seal 1 without a staged "
-        "amendment:"
+        "amendment"
     )
     assert (
-        lines[2] == "  added    .tax/logs/2026/12/05/log_000001.yaml  (tax add)"
+        lines[3] == "  added    .tax/logs/2026/12/05/log_000001.yaml  (tax add)"
     )
-    assert "tax reset --hard" in lines[3]
-    assert len(lines) == 4
+    assert "tax reset --hard" in lines[4]
+    assert len(lines) == 5
 
 
 async def test_the_plain_file_verbs_stage_from_a_subdirectory(
@@ -201,9 +218,11 @@ async def test_the_plain_file_verbs_stage_from_a_subdirectory(
     assert "is outside the business directory" in capsys.readouterr().err
     assert await main(["status"]) == 0
     assert capsys.readouterr().out.splitlines()[1:] == [
-        "Staged:",
+        "",
+        "Staged",
         "  added    docs/a.pdf  (offer)",
-        "Unclassified changes:",
+        "",
+        "Unclassified changes",
         "  added    docs/b.pdf  (tax add)",
     ]
 
@@ -223,16 +242,22 @@ async def test_status_shows_stale_staged_files(
     capsys.readouterr()
     assert await main(["status"]) == 0
     assert capsys.readouterr().out.splitlines()[1:] == [
-        "Staged but changed since; stage again, or tax reset:",
+        "",
+        "Staged but changed since; stage again, or tax reset",
         "  added    notes.txt",
+        "",
         "Nothing to classify.",
     ]
-    assert await main(["add", "file", "notes.txt"]) == 0
-    assert capsys.readouterr().out == "Staged added    notes.txt\n"
+    assert await main(["--color=always", "add", "file", "notes.txt"]) == 0
+    assert capsys.readouterr().out == (
+        "\x1b[32mStaged added    notes.txt\x1b[0m\n"
+    )
     assert await main(["status"]) == 0
     assert capsys.readouterr().out.splitlines()[1:] == [
-        "Staged:",
+        "",
+        "Staged",
         "  added    notes.txt",
+        "",
         "Nothing to classify.",
     ]
 
@@ -286,7 +311,8 @@ async def test_reset_prints_what_it_dropped(
     assert capsys.readouterr().out == "Dropped added    b.txt\n"
     assert await main(["status"]) == 0
     assert capsys.readouterr().out.splitlines()[1:] == [
-        "Unclassified changes:",
+        "",
+        "Unclassified changes",
         "  added    a.txt  (tax add)",
         "  added    b.txt  (tax add)",
     ]
@@ -390,7 +416,10 @@ async def test_reset_hard_prints_what_it_restored_and_deleted(
         "Deleted  .tax/logs/2026/12/06/log_000001.yaml",
     ]
     assert await main(["status"]) == 0
-    assert capsys.readouterr().out.splitlines()[1:] == ["Nothing to classify."]
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "",
+        "Nothing to classify.",
+    ]
     assert await main(["reset", "--hard"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         "Returned to seal 1.",

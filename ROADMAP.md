@@ -9,21 +9,16 @@ commits; an item leaves this file when it lands.
 
 ## Phase 1: records and seals
 
-- One terminal formatter for every command: segments separated by blank
-  lines, headings, one colour palette, green for added and complete,
-  yellow for changed and pending, red for deleted, failed and findings,
-  cyan for moved, dim for abandoned and paths. Colour only when stdout
-  is a terminal, never with `NO_COLOR`, overridden by
-  `--color=auto|always|never`.
 - `log`: a stream from HEAD down the chain, one seal at a time, never the
   whole history in memory, into `$PAGER`, `less -FRX` by default, when
   stdout is a terminal, so the walk pauses when the pager's pipe is full
   and ends when the pager is quit; `--no-pager` prints directly. Per seal
-  the proof phases, the log it covers, found as the added file under
-  `.tax/logs/` in the tree diff against the seal before, the vault's own
-  events in that diff, `--files` for every changed path, PATH for one
-  path's history, `--only-pending` for the seals `seal complete` and
-  `seal abandon` act on.
+  its title in yellow, as git shows a commit, the proof phases, the log
+  it covers, found as the added file under `.tax/logs/` in the tree diff
+  against the seal before, the vault's own events in that diff,
+  `--files` for every changed path, PATH for one path's history,
+  `--only-pending` for the seals `seal complete` and `seal abandon` act
+  on.
 - `check logs`: every sealed log parses and holds events of known types
   with the required fields; every id and category resolves; every entry
   name refers to an entry that exists and is not removed; no name added

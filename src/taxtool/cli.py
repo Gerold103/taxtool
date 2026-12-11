@@ -43,6 +43,7 @@ from taxtool.seal import (
     seal_business,
 )
 from taxtool.status import FileEvent, read_status
+from taxtool.terminal import COLOR_CHOICES, Ink, Terminal, wants_colour
 from vault.authorities import Complete, Pending, ProofPhase
 from vault.errors import VaultError
 from vault.events import (
@@ -78,6 +79,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--version", action="version", version=f"taxtool {VERSION}"
+    )
+    parser.add_argument(
+        "--color",
+        choices=COLOR_CHOICES,
+        default="auto",
+        metavar="WHEN",
+        help="auto (default), always or never; auto colours a terminal "
+        "unless NO_COLOR is set",
     )
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     init = commands.add_parser(
@@ -202,20 +211,23 @@ def relative_paths(root: Path, given: Sequence[Path]) -> list[str]:
     return paths
 
 
-def describe_proofs(proofs: Mapping[str, ProofStatus | ProofPhase]) -> str:
+def describe_proofs(
+    proofs: Mapping[str, ProofStatus | ProofPhase], terminal: Terminal
+) -> str:
     """Each authority with the state of its proof, as `local complete,
-    ots pending`."""
+    ots pending`: complete in green, pending in yellow, failed in red,
+    abandoned in no colour."""
     words = []
     for name, proof in proofs.items():
         match proof:
             case Complete() | ProofPhase.COMPLETE:
-                words.append(f"{name} complete")
+                words.append(terminal.paint(Ink.GREEN, f"{name} complete"))
             case Pending() | ProofPhase.PENDING:
-                words.append(f"{name} pending")
+                words.append(terminal.paint(Ink.YELLOW, f"{name} pending"))
             case Abandoned():
                 words.append(f"{name} abandoned")
             case Failed(why=why):
-                words.append(f"{name} failed: {why}")
+                words.append(terminal.paint(Ink.RED, f"{name} failed: {why}"))
     return ", ".join(words)
 
 
@@ -245,99 +257,118 @@ def describe_vault_event(event: Event) -> str:
             return describe_change(event)
 
 
-async def _status() -> int:
+async def _status(terminal: Terminal) -> int:
+    """The segments of `tax status`, coloured as `git status` does: the
+    staged in green, every other change in red."""
     status = await read_status(find_business_dir(Path.cwd()))
     record = status.newest.record
-    print(
+    seal = [
         f"Seal {record.id} of {record.time.isoformat(sep=' ')}: "
-        f"{describe_proofs(status.proofs)}"
-    )
+        f"{describe_proofs(status.proofs, terminal)}"
+    ]
     if status.pending_seals:
         waiting = ", ".join(str(seal_id) for seal_id in status.pending_seals)
-        print(f"Pending proofs on seals {waiting}; tax seal complete asks.")
-    if status.failure:
-        print(
-            f"Failure state: {TAX_DIR}/{LOGS_DIR}/ differs from seal "
-            f"{record.id} without a staged amendment:"
+        seal.append(
+            f"Pending proofs on seals {waiting}; tax seal complete asks."
         )
-        for event in status.failure:
-            print(f"  {describe_change(event)}")
-        print(
-            "A log is written by tax seal alone. `tax reset --hard` returns "
-            "to the seal; or delete a file no seal lists by hand."
+    terminal.segment(seal)
+    if status.failure:
+        terminal.segment(
+            [
+                *(
+                    terminal.paint(Ink.RED, describe_change(event))
+                    for event in status.failure
+                ),
+                "A log is written by tax seal alone. `tax reset --hard` "
+                "returns to the seal; or delete a file no seal lists by hand.",
+            ],
+            heading=f"Failure state: {TAX_DIR}/{LOGS_DIR}/ differs from seal "
+            f"{record.id} without a staged amendment",
         )
         return 1
     fresh = [item for item in status.stage.items if item not in status.stale]
     if fresh:
-        print("Staged:")
-        for item in fresh:
-            print(f"  {item}")
+        terminal.segment(
+            [terminal.paint(Ink.GREEN, str(item)) for item in fresh],
+            heading="Staged",
+        )
     if status.stale:
-        print("Staged but changed since; stage again, or tax reset:")
-        for stale in status.stale:
-            print(f"  {stale}")
+        terminal.segment(
+            [terminal.paint(Ink.RED, str(stale)) for stale in status.stale],
+            heading="Staged but changed since; stage again, or tax reset",
+        )
     if status.unclassified:
-        print("Unclassified changes:")
-        for event in status.unclassified:
-            print(f"  {describe_change(event)}")
+        terminal.segment(
+            [
+                terminal.paint(Ink.RED, describe_change(event))
+                for event in status.unclassified
+            ],
+            heading="Unclassified changes",
+        )
     else:
-        print("Nothing to classify.")
-    for vault_event in status.vault_events:
-        print(f"Vault: {describe_vault_event(vault_event)}")
+        terminal.segment(["Nothing to classify."])
+    if status.vault_events:
+        terminal.segment(
+            [describe_vault_event(event) for event in status.vault_events],
+            heading="Vault",
+        )
     return 0
 
 
-async def _classify(args: argparse.Namespace) -> None:
+async def _classify(args: argparse.Namespace, terminal: Terminal) -> None:
+    """Stage what the verb says and print each staged item in green, as
+    `status` shows the stage."""
     root = find_business_dir(Path.cwd())
+    staged: Sequence[object]
     match args.command, args.kind:
         case "add", "file":
             paths = relative_paths(root, args.paths)
-            for staged in await stage_added_files(root, paths, args.comment):
-                print(f"Staged {staged}")
+            staged = await stage_added_files(root, paths, args.comment)
         case "rm", "file":
             paths = relative_paths(root, args.paths)
-            for staged in await stage_deleted_files(root, paths, args.why):
-                print(f"Staged {staged}")
+            staged = await stage_deleted_files(root, paths, args.why)
         case "amend", "file":
             paths = relative_paths(root, args.paths)
-            for staged in await stage_amended_files(root, paths, args.why):
-                print(f"Staged {staged}")
+            staged = await stage_amended_files(root, paths, args.why)
         case "amend", "log":
             [path] = relative_paths(root, [args.log])
-            log = await stage_amended_log(root, path, args.why)
-            print(f"Staged {log}")
+            staged = [await stage_amended_log(root, path, args.why)]
+    terminal.segment(
+        terminal.paint(Ink.GREEN, f"Staged {item}") for item in staged
+    )
 
 
-async def _reset_hard(root: Path) -> None:
+async def _reset_hard(root: Path, terminal: Terminal) -> None:
     result = await reset_hard(root)
-    print(f"Returned to seal {result.seal.id}.")
-    for path in result.restored:
-        print(f"Restored {path}")
-    for path in result.deleted:
-        print(f"Deleted  {path}")
+    lines = [
+        f"Returned to seal {result.seal.id}.",
+        *(f"Restored {path}" for path in result.restored),
+        *(f"Deleted  {path}" for path in result.deleted),
+    ]
     if not result.restored and not result.deleted:
-        print("Nothing the seal lists had changed.")
+        lines.append("Nothing the seal lists had changed.")
+    terminal.segment(lines)
 
 
-async def _reset(given: Sequence[Path], hard: bool) -> None:
+async def _reset(given: Sequence[Path], hard: bool, terminal: Terminal) -> None:
     root = find_business_dir(Path.cwd())
     if hard:
         if given:
             raise TaxError("reset --hard takes no paths: it is all or nothing")
-        await _reset_hard(root)
+        await _reset_hard(root, terminal)
         return
     if given:
         dropped = await reset_paths(root, relative_paths(root, given))
     else:
         everything = await reset_everything(root)
         if everything is None:
-            print("Dropped the damaged stage.")
+            terminal.segment(["Dropped the damaged stage."])
             return
         dropped = everything
-    for item in dropped:
-        print(f"Dropped {item}")
-    if not dropped:
-        print("Nothing was staged for that.")
+    if dropped:
+        terminal.segment(f"Dropped {item}" for item in dropped)
+    else:
+        terminal.segment(["Nothing was staged for that."])
 
 
 async def _findings(root: Path, name: str) -> list[Finding]:
@@ -351,70 +382,81 @@ async def _findings(root: Path, name: str) -> list[Finding]:
     raise ValueError(f"no check named {name!r}")
 
 
-async def _check(what: str | None, seal_id: int | None) -> int:
+def _report_findings(
+    terminal: Terminal, name: str, findings: Sequence[Finding]
+) -> bool:
+    """One check's segment: its findings under its name, each with the
+    place in red, or the one line that it found nothing. Whether it found
+    anything."""
+    if findings:
+        terminal.segment(
+            [f"{terminal.paint(Ink.RED, f.where)}: {f.what}" for f in findings],
+            heading=name,
+        )
+    else:
+        terminal.segment([f"{name}: no findings"])
+    return bool(findings)
+
+
+async def _check(
+    what: str | None, seal_id: int | None, terminal: Terminal
+) -> int:
     root = find_business_dir(Path.cwd())
     if what == "seal":
         if seal_id is None:
             raise TaxError("check seal needs the seal's id: tax check seal 3")
         findings = await check_seal(root, seal_id)
-        for finding in findings:
-            print(finding)
-        if not findings:
-            print(f"seal {seal_id}: no findings")
-        return 1 if findings else 0
+        return int(_report_findings(terminal, f"seal {seal_id}", findings))
     if seal_id is not None:
         raise TaxError("only check seal takes a seal id")
     chosen = CHECKS if what is None else (what,)
-    failed = 0
+    failed = False
     for name in chosen:
         findings = await _findings(root, name)
-        for finding in findings:
-            print(finding)
-        if findings:
-            failed += 1
-        else:
-            print(f"{name}: no findings")
-    return 1 if failed else 0
+        failed |= _report_findings(terminal, name, findings)
+    return int(failed)
 
 
-async def _run(args: argparse.Namespace) -> int:
+async def _run(args: argparse.Namespace, terminal: Terminal) -> int:
     match args.command:
         case "init":
             sealed = await init_business_dir(args.dir, datetime.now(UTC))
-            print(f"Created the business directory {args.dir}.")
-            print(
-                f"Seal {sealed.seal.id} covers {TAX_DIR}/: "
-                f"{describe_proofs(sealed.proofs)}."
-            )
-            print(
-                f"Fill in {args.dir / TAX_DIR}/master/, then `tax check "
-                f"master`; `. {args.dir / TAX_DIR}/{ENV_DIR}/activate` puts "
-                "`tax` on the PATH."
+            terminal.segment(
+                [
+                    f"Created the business directory {args.dir}.",
+                    f"Seal {sealed.seal.id} covers {TAX_DIR}/: "
+                    f"{describe_proofs(sealed.proofs, terminal)}.",
+                    f"Fill in {args.dir / TAX_DIR}/master/, then `tax check "
+                    f"master`; `. {args.dir / TAX_DIR}/{ENV_DIR}/activate` "
+                    "puts `tax` on the PATH.",
+                ]
             )
         case "init-env":
             await init_env(args.dir)
-            print(f"Rebuilt {args.dir / TAX_DIR}/{ENV_DIR}/.")
+            terminal.segment([f"Rebuilt {args.dir / TAX_DIR}/{ENV_DIR}/."])
         case "check":
-            return await _check(args.what, args.seal)
+            return await _check(args.what, args.seal, terminal)
         case "status":
-            return await _status()
+            return await _status(terminal)
         case "add" | "rm" | "amend":
-            await _classify(args)
+            await _classify(args, terminal)
         case "reset":
-            await _reset(args.paths, args.hard)
+            await _reset(args.paths, args.hard, terminal)
         case "seal":
-            await _seal(args)
+            await _seal(args, terminal)
         case "authority":
-            await _authority(args)
+            await _authority(args, terminal)
     return 0
 
 
-async def _authority(args: argparse.Namespace) -> None:
+async def _authority(args: argparse.Namespace, terminal: Terminal) -> None:
     root = find_business_dir(Path.cwd())
     match args.action:
         case "list":
-            for configured in await list_authorities(root):
-                print(describe_authority(configured))
+            terminal.segment(
+                describe_authority(configured)
+                for configured in await list_authorities(root)
+            )
         case "add":
             options = AuthorityOptions(
                 args.url,
@@ -423,46 +465,53 @@ async def _authority(args: argparse.Namespace) -> None:
                 args.explorer,
             )
             added = await add_authority(root, args.name, args.type, options)
-            print(f"Added {describe_authority(added)}")
+            terminal.segment([f"Added {describe_authority(added)}"])
         case "enable" | "disable":
             changed = await set_authority_enabled(
                 root, args.name, args.action == "enable"
             )
-            print(f"Now {describe_authority(changed)}")
+            terminal.segment([f"Now {describe_authority(changed)}"])
         case "rm":
             await remove_authority(root, args.name)
-            print(f"Removed the authority {args.name}; its proofs stay.")
+            terminal.segment(
+                [f"Removed the authority {args.name}; its proofs stay."]
+            )
 
 
-async def _seal(args: argparse.Namespace) -> None:
+async def _seal(args: argparse.Namespace, terminal: Terminal) -> None:
     root = find_business_dir(Path.cwd())
     now = datetime.now(UTC)
     match args.action:
         case None:
             report = await seal_business(root, now)
             sealed = report.sealed
-            print(f"Seal {sealed.seal.id}: {describe_proofs(sealed.proofs)}")
+            proofs = describe_proofs(sealed.proofs, terminal)
             if report.log is None:
-                print("No events to record: the stage was empty.")
+                wrote = "No events to record: the stage was empty."
             else:
-                print(
+                wrote = (
                     f"Wrote {report.log.relative_to(root)} with "
                     f"{report.events} events."
                 )
+            terminal.segment([f"Seal {sealed.seal.id}: {proofs}", wrote])
         case "complete":
             statuses = await complete_business_proofs(root, args.seal)
             if not statuses:
-                print("No seal has a pending proof.")
-            for status in statuses:
-                proofs = describe_proofs(status.proofs)
-                print(f"Seal {status.seal.id}: {proofs}")
+                terminal.segment(["No seal has a pending proof."])
+            else:
+                terminal.segment(
+                    f"Seal {s.seal.id}: {describe_proofs(s.proofs, terminal)}"
+                    for s in statuses
+                )
         case "abandon":
             marker = await abandon_business_proof(
                 root, args.seal, args.authority, now, args.why
             )
-            print(
-                f"Abandoned the proof of seal {args.seal} by {args.authority}: "
-                f"{marker.why}"
+            terminal.segment(
+                [
+                    f"Abandoned the proof of seal {args.seal} by "
+                    f"{args.authority}: {marker.why}"
+                ]
             )
 
 
@@ -473,8 +522,9 @@ async def main(argv: list[str]) -> int:
     if args.command is None:
         parser.print_help()
         return 0
+    terminal = Terminal(sys.stdout, wants_colour(args.color, sys.stdout))
     try:
-        return await _run(args)
+        return await _run(args, terminal)
     except (TaxError, VaultError) as error:
         print(f"tax: {error}", file=sys.stderr)
         return 1

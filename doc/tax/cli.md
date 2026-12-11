@@ -9,6 +9,15 @@ concerned and what was expected. The terms used here
 are defined in `doc/tax/layout.md`, `doc/tax/master.md`, `doc/tax/law.md`
 and `doc/tax/entries.md`; the vault's side in `doc/vault/layout.md`.
 
+Output comes in segments, a few lines under a bold heading or alone,
+one blank line between segments. Colour follows `git status`: green for
+what is staged and for a complete proof, red for a change that is not
+staged, a failed proof and the place of a finding, yellow for a pending
+proof, none for what is settled, such as an abandoned proof. Colour is
+on when stdout is a terminal and `NO_COLOR` is unset or empty;
+`tax --color=always` or `--color=never`, before the command, overrides
+that. Errors go to stderr as `tax: ...`, uncoloured.
+
 ## Setting up
 
     tax init DIR
