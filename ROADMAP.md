@@ -9,8 +9,6 @@ commits; an item leaves this file when it lands.
 
 ## Phase 1: records and seals
 
-- `check vault` reports a `pending` list in `state/state.yaml` that
-  disagrees with the proof directories it walks.
 - One terminal formatter for every command: segments separated by blank
   lines, headings, one colour palette, green for added and complete,
   yellow for changed and pending, red for deleted, failed and findings,

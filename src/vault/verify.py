@@ -28,6 +28,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from vault.authorities import Pending
 from vault.authorities.config import load_sealed_authorities
 from vault.errors import VaultError
 from vault.events import Event, classify_changes
@@ -42,12 +43,14 @@ from vault.seal import (
     Seal,
     SealStatus,
     SealWithTree,
+    VaultState,
     cache_file,
     home_relative_to_root,
     latest_seal,
     load_seal,
     object_store,
     proof_dir,
+    proofs_are_settled,
     read_abandoned_marker,
     read_vault_state,
     unsealed_paths,
@@ -214,20 +217,63 @@ async def _blob_findings(
     return findings
 
 
+def _listing_findings(
+    status: SealStatus, pending: Collection[int]
+) -> list[Finding]:
+    """Whether the state's pending list agrees with the proofs: a seal is
+    on it exactly when one of its proofs is pending. A failed proof
+    decides nothing, being a finding of its own, and so a seal whose tree
+    cannot be read, every proof of which is failed."""
+    seal_id = status.seal.id
+    if seal_id in pending:
+        if proofs_are_settled(status.proofs):
+            return [
+                Finding(
+                    seal_id,
+                    "listed as pending in the state, but every proof is "
+                    "complete or abandoned",
+                )
+            ]
+        return []
+    return [
+        Finding(
+            seal_id,
+            f"proof by {name} is pending, but the state does not list the "
+            "seal as pending",
+        )
+        for name, proof in status.proofs.items()
+        if isinstance(proof, Pending)
+    ]
+
+
 @dataclass
 class _Verifier:
     """The state one walk down the chain accumulates: the blob results
     per hash, since an unchanged file is the same blob in every seal; the
-    findings and statuses; and the newest seal whose tree could be
-    read, which is the first one met on the way down."""
+    findings and statuses; the newest seal whose tree could be read,
+    which is the first one met on the way down; and the pending list the
+    state claims, which every seal met is held against."""
 
     root: Path
     home: Path
     store: ObjectStore
+    pending: tuple[int, ...] = ()
     blob_problems: dict[str, str | None] = field(default_factory=dict)
     findings: list[Finding] = field(default_factory=list)
     statuses: list[SealStatus] = field(default_factory=list)
     newest_with_tree: SealWithTree | None = None
+
+    async def read_state(self) -> VaultState | None:
+        """The state, its pending list taken over; None before the first
+        seal, or with the finding when the file cannot be read."""
+        try:
+            state = await read_vault_state(self.home)
+        except VaultError as error:
+            self.findings.append(Finding(None, str(error)))
+            return None
+        if state is not None:
+            self.pending = state.pending
+        return state
 
     async def load(self, seal_id: int) -> Seal | None:
         """The seal from its directory, or None with the finding."""
@@ -239,27 +285,41 @@ class _Verifier:
 
     async def verify(self, seal: Seal) -> None:
         """Check one seal on its own: its tree, every blob the tree lists,
-        and its proofs with the sealed material."""
+        its proofs with the sealed material, and whether the state lists
+        it as pending exactly when a proof is."""
         try:
             with_tree = await seal.with_tree(self.store)
         except VaultError as error:
             self.findings.append(Finding(seal.id, f"tree: {error}"))
-            self.statuses.append(
-                await _unverifiable_proofs(
-                    seal, f"the seal's tree cannot be read: {error}"
+            status = await _unverifiable_proofs(
+                seal, f"the seal's tree cannot be read: {error}"
+            )
+        else:
+            if self.newest_with_tree is None:
+                self.newest_with_tree = with_tree
+            self.findings.extend(
+                await _blob_findings(
+                    self.store, self.root, with_tree, self.blob_problems
                 )
             )
-            return
-        if self.newest_with_tree is None:
-            self.newest_with_tree = with_tree
-        self.findings.extend(
-            await _blob_findings(
-                self.store, self.root, with_tree, self.blob_problems
-            )
-        )
-        self.statuses.append(
-            await verify_proofs(self.root, self.home, with_tree)
-        )
+            status = await verify_proofs(self.root, self.home, with_tree)
+        self.statuses.append(status)
+        self.findings.extend(_listing_findings(status, self.pending))
+
+    def check_reached(self, head: int) -> None:
+        """A finding for every seal the state lists as pending that the
+        walk from `head` never met: one beyond the head, past a break in
+        the chain, or without a record."""
+        reached = {status.seal.id for status in self.statuses}
+        for seal_id in self.pending:
+            if seal_id not in reached:
+                self.findings.append(
+                    Finding(
+                        seal_id,
+                        "listed as pending in the state, but the chain from "
+                        f"seal {head} does not reach it",
+                    )
+                )
 
     async def before(self, seal: Seal) -> Seal | None:
         """Follow the seal's `previous` link: the seal it names, loaded
@@ -325,19 +385,16 @@ async def verify_history(
     seals' trees list and every proof offline, and report the changes
     since the newest seal whose tree could be read. Nothing lists
     `seals/`: a directory the chain does not name is not seen, and one
-    beyond the newest is refused by the next sealing."""
+    beyond the newest is refused by the next sealing. The state's pending
+    list is held against the proofs met on the way."""
     verifier = _Verifier(root, home, object_store(home))
-    seal = None
-    try:
-        state = await read_vault_state(home)
-    except VaultError as error:
-        verifier.findings.append(Finding(None, str(error)))
-    else:
-        if state is not None:
-            seal = await verifier.load(state.head)
+    state = await verifier.read_state()
+    seal = None if state is None else await verifier.load(state.head)
     while seal is not None:
         await verifier.verify(seal)
         seal = await verifier.before(seal)
+    if state is not None:
+        verifier.check_reached(state.head)
     events = await _changes_since(
         root, home, verifier.newest_with_tree, exclude
     )
@@ -355,9 +412,11 @@ class SealVerification:
 
 async def verify_seal(root: Path, home: Path, seal_id: int) -> SealVerification:
     """Check one seal as `verify_history` would: its record, its tree
-    with every blob, its proofs, and its `previous` link to the seal
-    before it."""
+    with every blob, its proofs, whether the state lists it as pending
+    exactly when a proof is, and its `previous` link to the seal before
+    it."""
     verifier = _Verifier(root, home, object_store(home))
+    await verifier.read_state()
     seal = await verifier.load(seal_id)
     if seal is not None:
         await verifier.verify(seal)

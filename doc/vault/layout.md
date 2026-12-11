@@ -262,9 +262,12 @@ reads `seals/` to guess it, and nothing recovers it. The format above is
 the whole of it, so it is restored by hand: `head` is the highest
 directory name under `seals/`, unless that directory is a seal whose
 last step did not finish, which `check seal` on it tells; `pending`
-lists the seals whose proofs `check seal` reports as pending. `check
-vault` reports a `pending` list that disagrees with the proof
-directories it walks.
+lists the seals whose proofs `check seal` reports as pending.
+Verification holds `pending` against the proofs it meets: a seal with a
+pending proof that the list lacks, a listed seal whose every proof is
+complete or abandoned, and a listed seal the chain does not reach are
+each a finding at that seal. A failed proof decides nothing, being a
+finding of its own.
 
 `cache` holds, for every file of the last scan, its size, modification
 time and hash, so that an unchanged file is not hashed again. It is

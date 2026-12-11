@@ -159,6 +159,12 @@ explicitly, leaving a marker file that the next seal covers. A seal
 whose proofs are all abandoned is a weak link, not a broken chain: the
 next seal's authorities still cover its root hash.
 
+Completing works from the pending list in `state/state.yaml`, so a seal
+that falls off the list, by a hand edit or a restore of the file, is
+never completed and its proof stays a promise. `check` holds the list
+against the proofs it verifies and reports such a seal, which is what
+lets the list be trusted between checks.
+
 ## Algorithm and certificate aging
 
 Likelihood: certain over decades. Severity: an old token might no longer

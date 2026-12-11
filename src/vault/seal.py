@@ -592,6 +592,18 @@ async def read_proof_phases(
     return await asyncio.to_thread(_read_proof_phases, seal, named_authorities)
 
 
+def proofs_are_settled(
+    proofs: Mapping[str, ProofStatus | ProofPhase | Abandoned | Failed],
+) -> bool:
+    """Whether nothing about these proofs will change: each is complete
+    or abandoned. A failed one stays pending, since the next attempt may
+    succeed."""
+    return all(
+        isinstance(p, Complete | Abandoned) or p is ProofPhase.COMPLETE
+        for p in proofs.values()
+    )
+
+
 def drop_from_pending(home: Path, seal_id: int) -> None:
     """Take the seal off the state's pending list, once none of its proofs
     is pending any more."""

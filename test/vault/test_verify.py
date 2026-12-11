@@ -50,6 +50,7 @@ from vault.seal import (
     create_seal,
     object_store,
     proof_dir,
+    read_vault_state,
     state_file,
 )
 from vault.tree import read_tree
@@ -223,6 +224,50 @@ async def test_history_reports_the_newest_seals_pending_proof(
     [sealed] = (await verify_history(root, home)).seals
     assert sealed.proofs["local"] == Complete(NOW)
     assert isinstance(sealed.proofs["ots"], Pending)
+
+
+async def test_a_pending_list_at_odds_with_the_proofs_is_a_finding(
+    root: Path,
+    home: Path,
+    local_authority: LocalHmacAuthority,
+    ots_authority: OpenTimestampsAuthority,
+) -> None:
+    """The state lists a seal as pending exactly when one of its proofs
+    is. Verification holds the list against the proofs it meets, by
+    history and by seal; status only prints the list and stays silent."""
+    await create_seal(root, home, [local_authority], NOW)
+    append_to_log(root)
+    await create_seal(root, home, [local_authority, ots_authority], LATER)
+    assert (await verify_history(root, home)).findings == []
+
+    async def findings_with(state: VaultState) -> list[Finding]:
+        state_file(home).write_text(state.to_yaml())
+        assert await read_vault_state(home) == state
+        assert (await changes_since_newest(root, home))[1] == []
+        return (await verify_history(root, home)).findings
+
+    dropped = Finding(
+        2,
+        "proof by ots is pending, but the state does not list the seal "
+        "as pending",
+    )
+    assert await findings_with(VaultState(2, ())) == [dropped]
+    assert (await verify_seal(root, home, 2)).findings == [dropped]
+    settled = Finding(
+        1,
+        "listed as pending in the state, but every proof is complete or "
+        "abandoned",
+    )
+    assert await findings_with(VaultState(2, (1, 2))) == [settled]
+    assert (await verify_seal(root, home, 1)).findings == [settled]
+    assert (await verify_seal(root, home, 2)).findings == []
+    assert await findings_with(VaultState(2, (2, 5))) == [
+        Finding(
+            5,
+            "listed as pending in the state, but the chain from seal 2 "
+            "does not reach it",
+        )
+    ]
 
 
 async def test_history_catches_a_rewritten_newest_record(

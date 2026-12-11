@@ -18,7 +18,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 
-from vault.authorities import Authority, Complete, ProofPhase, check_time
+from vault.authorities import Authority, check_time
 from vault.authorities.config import load_sealed_authorities
 from vault.errors import VaultError
 from vault.seal import (
@@ -31,23 +31,12 @@ from vault.seal import (
     drop_from_pending,
     load_seal,
     proof_dir,
+    proofs_are_settled,
     read_abandoned_marker,
     read_proof_phases,
     read_vault_state,
     write_abandoned_marker,
 )
-
-
-def _is_settled(
-    proofs: Mapping[str, ProofStatus | ProofPhase | Abandoned | Failed],
-) -> bool:
-    """Whether nothing about these proofs will change: each is complete
-    or abandoned. A failed one stays pending, since the next attempt may
-    succeed."""
-    return all(
-        isinstance(p, Complete | Abandoned) or p is ProofPhase.COMPLETE
-        for p in proofs.values()
-    )
 
 
 async def abandon_proof(
@@ -70,7 +59,7 @@ async def abandon_proof(
         write_abandoned_marker, proof_dir(seal, authority), marker
     )
     sealed = await load_sealed_authorities(root, home, seal)
-    if _is_settled(await read_proof_phases(seal, sealed)):
+    if proofs_are_settled(await read_proof_phases(seal, sealed)):
         await asyncio.to_thread(drop_from_pending, home, seal_id)
     return marker
 
@@ -114,7 +103,7 @@ async def complete_proofs(
     for chosen_id in chosen:
         seal = await load_seal(home, chosen_id)
         status = await _complete_proofs_of_seal(seal, named)
-        if _is_settled(status.proofs):
+        if proofs_are_settled(status.proofs):
             await asyncio.to_thread(drop_from_pending, home, chosen_id)
         statuses.append(status)
     return statuses

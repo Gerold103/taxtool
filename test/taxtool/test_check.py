@@ -10,7 +10,7 @@ from support.seals import LATER, NOW
 from taxtool.business import init_business_dir, vault_home
 from taxtool.check import check_seal, check_vault
 from vault.hashing import digest_bytes
-from vault.seal import object_store
+from vault.seal import VaultState, object_store, state_file
 
 CONTRACT = "docs/contract.pdf"
 PDF = b"%PDF-1.7\n"
@@ -66,6 +66,19 @@ async def test_a_lost_blob_is_found_at_every_seal_listing_it(
     assert findings[0].what.startswith(f"{CONTRACT}: no object")
     assert findings[0].what.endswith("so they are lost at this seal")
     assert await check_seal(business, 2) == findings
+
+
+async def test_a_stale_pending_list_is_a_finding(business: Path) -> None:
+    home = vault_home(business)
+    state_file(home).write_text(VaultState(2, (1, 4)).to_yaml())
+    findings = await check_vault(business)
+    assert [str(f) for f in findings] == [
+        "seal 1: listed as pending in the state, but every proof is "
+        "complete or abandoned",
+        "seal 4: listed as pending in the state, but the chain from seal 2 "
+        "does not reach it",
+    ]
+    assert await check_seal(business, 1) == findings[:1]
 
 
 async def test_a_missing_seal_is_a_finding(business: Path) -> None:

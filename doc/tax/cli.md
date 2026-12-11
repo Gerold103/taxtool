@@ -222,10 +222,18 @@ record readable and naming its directory's id, the chain of previous
 hashes unbroken, every tree object present and intact, every blob a tree
 lists present and hashing to its name, and every proof verified against
 the authority's material from its seal's tree. Findings name the seal,
-and a proof that does not hold the seal and the authority.
+and a proof that does not hold the seal and the authority. The pending
+list of the vault's state is held against the proofs met on the way: a
+seal with a pending proof that the list lacks is a finding, since `seal
+complete` works from the list and would never reach it; so is a listed
+seal whose every proof is complete or abandoned, which `seal complete`
+drops; and a listed seal the chain from the newest does not reach. The
+first of these is mended by hand, by the format `doc/vault/layout.md`
+gives.
 
 `seal SEAL` runs the `vault` check for one seal only: its record, its
-tree with every blob, and each of its proofs.
+tree with every blob, each of its proofs, and whether the pending list
+agrees with them.
 
 ## Sealing
 
