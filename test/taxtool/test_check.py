@@ -84,4 +84,4 @@ async def test_a_stale_pending_list_is_a_finding(business: Path) -> None:
 async def test_a_missing_seal_is_a_finding(business: Path) -> None:
     [finding] = await check_seal(business, 3)
     assert finding.where == "seal 3"
-    assert finding.what.startswith("seal 3: no record at ")
+    assert finding.what.startswith("no record at ")

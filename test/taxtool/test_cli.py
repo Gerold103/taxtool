@@ -1,4 +1,5 @@
 import asyncio
+import re
 import threading
 import time
 from pathlib import Path
@@ -122,9 +123,7 @@ async def test_check_runs_every_check_and_reports_each(
     assert await main(["check", "vault", "1"]) == 1
     assert "only check seal takes a seal id" in capsys.readouterr().err
     assert await main(["check", "seal", "4"]) == 1
-    assert capsys.readouterr().out.startswith(
-        "seal 4\n  seal 4: seal 4: no record at "
-    )
+    assert capsys.readouterr().out.startswith("seal 4\n  seal 4: no record at ")
 
 
 async def test_check_outside_a_business_directory_fails(
@@ -148,7 +147,9 @@ async def test_status_prints_the_seal_and_the_changes(
     capsys.readouterr()
     assert await main(["status"]) == 0
     first = capsys.readouterr().out.splitlines()
-    assert first[0].startswith("Seal 1 of 20")
+    assert re.match(
+        r"Seal 1 of 20\d\d-\d\d-\d\d \d\d:\d\d:\d\d\+00:00: ", first[0]
+    )
     assert first[0].endswith(": local complete")
     assert first[1:] == ["", "Nothing to classify."]
     (root / "docs").mkdir()

@@ -65,6 +65,11 @@ THREAD_POOL_SIZE = 2
 CHECKS = ("master", "law", "vault")
 
 
+def _now() -> datetime:
+    """The current UTC time to the second, as seals and events record it."""
+    return datetime.now(UTC).replace(microsecond=0)
+
+
 def limit_thread_pool() -> None:
     """Replace the loop's default executor with a two-thread pool."""
     pool = ThreadPoolExecutor(
@@ -420,7 +425,7 @@ async def _check(
 async def _run(args: argparse.Namespace, terminal: Terminal) -> int:
     match args.command:
         case "init":
-            sealed = await init_business_dir(args.dir, datetime.now(UTC))
+            sealed = await init_business_dir(args.dir, _now())
             terminal.segment(
                 [
                     f"Created the business directory {args.dir}.",
@@ -480,7 +485,7 @@ async def _authority(args: argparse.Namespace, terminal: Terminal) -> None:
 
 async def _seal(args: argparse.Namespace, terminal: Terminal) -> None:
     root = find_business_dir(Path.cwd())
-    now = datetime.now(UTC)
+    now = _now()
     match args.action:
         case None:
             report = await seal_business(root, now)

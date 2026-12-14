@@ -349,14 +349,14 @@ def _write_state(home: Path, state: VaultState) -> None:
 def _load_seal(home: Path, seal_id: int) -> Seal:
     path = seal_dir(home, seal_id) / SEAL_FILE
     if not path.is_file():
-        raise VaultError(f"seal {seal_id}: no record at {path}")
+        raise VaultError(f"no record at {path}")
     data = path.read_bytes()
     try:
         record = SealRecord.from_yaml(data.decode())
     except UnicodeDecodeError as error:
-        raise VaultError(f"seal {seal_id}: {path} is not UTF-8") from error
+        raise VaultError(f"{path} is not UTF-8") from error
     if record.id != seal_id:
-        raise VaultError(f"seal {seal_id}: {path} says it is seal {record.id}")
+        raise VaultError(f"{path} says it is seal {record.id}")
     return Seal(record, digest_bytes(data).sha256, path.parent)
 
 

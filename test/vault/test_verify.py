@@ -354,7 +354,7 @@ async def test_history_reports_a_missing_seal(
     verification = await verify_history(root, home)
     [finding] = verification.findings
     assert finding.seal_id == 1
-    assert finding.what.startswith("seal 1: no record at ")
+    assert finding.what.startswith("no record at ")
     assert [s.seal.id for s in verification.seals] == [2]
 
 
@@ -389,7 +389,7 @@ async def test_a_lost_or_wrong_head_is_a_finding_and_an_error(
     verification = await verify_history(root, home)
     [finding] = verification.findings
     assert finding.seal_id == 7
-    assert finding.what.startswith("seal 7: no record at ")
+    assert finding.what.startswith("no record at ")
     assert verification.seals == []
     with pytest.raises(VaultError, match="no record"):
         await changes_since_newest(root, home)
@@ -654,7 +654,7 @@ async def test_one_seal_reports_its_blobs_and_its_absence(
     assert missing.status is None
     [finding] = missing.findings
     assert finding.seal_id == 2
-    assert finding.what.startswith("seal 2: no record at ")
+    assert finding.what.startswith("no record at ")
     shutil.rmtree(created.seal.dir)
     assert (await verify_seal(root, home, 2)).findings == [finding]
 

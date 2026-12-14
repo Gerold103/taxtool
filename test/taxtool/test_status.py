@@ -155,7 +155,7 @@ async def test_a_missing_proof_and_a_broken_authority_show_in_the_proofs(
 
 async def test_without_a_seal_the_vault_is_damaged(business: Path) -> None:
     shutil.rmtree(vault_home(business) / "seals")
-    with pytest.raises(VaultError, match="seal 1: no record"):
+    with pytest.raises(VaultError, match="no record at .*000001"):
         await read_status(business)
     state_file(vault_home(business)).unlink()
     with pytest.raises(TaxError, match="has no seal"):
