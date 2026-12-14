@@ -8,11 +8,13 @@ from vault.errors import CorruptObjectError, VaultError
 from vault.hashing import Digest, digest_bytes
 from vault.manifest import Manifest
 from vault.objects import ObjectStore
+from vault.scan import compare_manifests
 from vault.tree import (
     EntryKind,
     Tree,
     TreeEntry,
     check_path_component,
+    compare_trees,
     read_subtree,
     read_tree,
     write_tree,
@@ -79,6 +81,60 @@ async def test_subtree_reads_only_the_listings_on_its_path(
     assert await read_subtree(store, root, "docs/2026") == below
     with pytest.raises(VaultError, match="no object"):
         await read_tree(store, root)
+
+
+async def test_trees_compare_as_their_manifests_do(store: ObjectStore) -> None:
+    old = Manifest(
+        {
+            "config.yaml": A,
+            "docs/2025/old.pdf": A,
+            "docs/2026/inv-001.pdf": B,
+            "docs/2026/inv-001.txt": C,
+            "log/log_00001.yaml": A,
+            "notes": B,
+        }
+    )
+    new = Manifest(
+        {
+            "config.yaml": C,
+            "docs/2025/old.pdf": A,
+            "docs/2026/inv-001.pdf": B,
+            "docs/2026/inv-002.pdf": A,
+            "docs/2026/moved.txt": C,
+            "log/log_00001.yaml": A,
+            "notes/day.txt": B,
+        }
+    )
+    old_root = await write_tree(store, old)
+    new_root = await write_tree(store, new)
+    changes = await compare_trees(store, old_root, new_root)
+    assert changes == compare_manifests(old, new)
+    assert changes.changed == {"config.yaml": (A, C)}
+    assert changes.moved == {
+        "docs/2026/moved.txt": ("docs/2026/inv-001.txt", C),
+        "notes/day.txt": ("notes", B),
+    }
+    assert changes.deleted == {}
+    assert changes.added == {"docs/2026/inv-002.pdf": A}
+    assert await compare_trees(store, None, old_root) == compare_manifests(
+        Manifest(), old
+    )
+    assert not await compare_trees(store, old_root, old_root)
+
+    # Only the listings that differ are read: with the unchanged ones of
+    # docs/2025 and log/ deleted from the store, the comparison still
+    # works while reading either whole tree does not.
+    top = Tree.from_yaml((await store.get(new_root)).decode())
+    docs = Tree.from_yaml(
+        (await store.get(top.entries["docs"].digest)).decode()
+    )
+    for listing in (docs.entries["2025"], top.entries["log"]):
+        path = store.path(listing.digest.sha256)
+        os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+        path.unlink()
+    assert await compare_trees(store, old_root, new_root) == changes
+    with pytest.raises(VaultError, match="no object"):
+        await read_tree(store, new_root)
 
 
 async def test_root_is_the_digest_of_the_root_listing(

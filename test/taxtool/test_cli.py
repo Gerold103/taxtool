@@ -1,5 +1,8 @@
 import asyncio
+import os
 import re
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -8,7 +11,7 @@ import pytest
 
 from support.master import FILES, write_master
 from taxtool import VERSION
-from taxtool.business import env_dir, tax_dir
+from taxtool.business import TOOL_DIR, env_dir, tax_dir
 from taxtool.cli import THREAD_POOL_SIZE, limit_thread_pool, main
 
 
@@ -426,3 +429,79 @@ async def test_reset_hard_prints_what_it_restored_and_deleted(
         "Returned to seal 1.",
         "Nothing the seal lists had changed.",
     ]
+
+
+async def test_log_streams_the_seals_newest_first(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "biz"
+    root.mkdir()
+    (root / "a.txt").write_text("a\n")
+    assert await main(["init", str(root)]) == 0
+    for file_name, data in FILES.items():
+        write_master(root, file_name, data)
+    monkeypatch.chdir(root)
+    assert await main(["add", "file", "a.txt", "--comment", "first"]) == 0
+    master = [f".tax/master/{name}" for name in FILES]
+    assert await main(["amend", "file", *master, "--why", "filled in"]) == 0
+    assert await main(["seal"]) == 0
+    capsys.readouterr()
+    assert await main(["log", "--no-pager"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("seal 2  20")
+    assert lines[1:4] == [
+        "  local complete",
+        "  ---",
+        "  file-added  path: a.txt  comment: first",
+    ]
+    assert (
+        "  file-amended  path: .tax/master/business.yaml  why: filled in"
+        in lines
+    )
+    blank = lines.index("")
+    assert lines[blank + 1].startswith("seal 1  20")
+    assert lines[blank + 2 :] == [
+        "  local complete",
+        "  ---",
+        "  no log",
+        "  authority local added",
+    ]
+    assert await main(["log", "--no-pager", "a.txt"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("seal 2  20")
+    assert lines[-2:] == ["  ---", "  added    a.txt"]
+    assert "" not in lines
+    assert await main(["log", "--no-pager", "--files"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "  added    .tax/.vault/authorities/local/key" in lines
+    assert lines.count("  ---") == 4
+    assert await main(["log", "--no-pager", "--only-pending"]) == 0
+    assert capsys.readouterr().out == ""
+    assert await main(["--color=always", "log", "--no-pager"]) == 0
+    assert capsys.readouterr().out.startswith("\x1b[33mseal 2  20")
+
+
+async def test_a_reader_that_quits_ends_the_log_quietly(
+    tmp_path: Path,
+) -> None:
+    """`tax log --no-pager | head` stops when head closes the pipe, with
+    no traceback and exit 0; the seals head did not want are not read."""
+    root = tmp_path / "biz"
+    assert await main(["init", str(root)]) == 0
+    reader = subprocess.Popen(
+        [sys.executable, "-m", "taxtool", "log", "--no-pager", "--files"],
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": str(TOOL_DIR / "src")},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert reader.stdout is not None
+    first = reader.stdout.readline()
+    reader.stdout.close()
+    _, err = reader.communicate()
+    assert first.startswith("seal 1  20")
+    assert err == ""
+    assert reader.returncode == 0

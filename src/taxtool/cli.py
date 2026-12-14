@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import os
 import sys
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -35,6 +36,12 @@ from taxtool.classify import (
     stage_deleted_files,
 )
 from taxtool.errors import TaxError
+from taxtool.history import (
+    SealEntry,
+    path_history,
+    pending_history,
+    walk_history,
+)
 from taxtool.law import check_law
 from taxtool.master import check_master
 from taxtool.seal import (
@@ -42,8 +49,15 @@ from taxtool.seal import (
     complete_business_proofs,
     seal_business,
 )
-from taxtool.status import FileEvent, read_status
-from taxtool.terminal import COLOR_CHOICES, Ink, Terminal, wants_colour
+from taxtool.status import FileEvent, paths_of, read_status
+from taxtool.terminal import (
+    COLOR_CHOICES,
+    Ink,
+    Terminal,
+    paged_terminal,
+    pager_command,
+    wants_colour,
+)
 from vault.authorities import Complete, Pending, ProofPhase
 from vault.errors import VaultError
 from vault.events import (
@@ -56,6 +70,7 @@ from vault.events import (
     FileDeleted,
     FileMoved,
 )
+from vault.scan import Changes
 from vault.seal import Abandoned, Failed, ProofStatus
 
 # File hashing and copying run on this pool via asyncio.to_thread. The tool
@@ -116,6 +131,31 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("seal", nargs="?", type=int, metavar="SEAL")
     commands.add_parser(
         "status", help="what changed since the last seal and what it needs"
+    )
+    log = commands.add_parser(
+        "log", help="the seals from the newest back, with what each recorded"
+    )
+    log.add_argument(
+        "path",
+        nargs="?",
+        type=Path,
+        metavar="PATH",
+        help="only the seals at which PATH changed, appeared or went away",
+    )
+    log.add_argument(
+        "--only-pending",
+        action="store_true",
+        help="only the seals with a pending proof",
+    )
+    log.add_argument(
+        "--files",
+        action="store_true",
+        help="every path changed against the seal before",
+    )
+    log.add_argument(
+        "--no-pager",
+        action="store_true",
+        help="print directly instead of through $PAGER",
     )
     add = commands.add_parser("add", help="stage something added")
     add_kinds = add.add_subparsers(dest="kind", metavar="KIND", required=True)
@@ -216,38 +256,105 @@ def relative_paths(root: Path, given: Sequence[Path]) -> list[str]:
     return paths
 
 
+def describe_proof(
+    name: str, proof: ProofStatus | ProofPhase, terminal: Terminal
+) -> str:
+    """One authority with the state of its proof, as `ots pending`:
+    complete in green, pending in yellow, failed in red, abandoned in no
+    colour."""
+    match proof:
+        case Complete() | ProofPhase.COMPLETE:
+            return terminal.paint(Ink.GREEN, f"{name} complete")
+        case Pending() | ProofPhase.PENDING:
+            return terminal.paint(Ink.YELLOW, f"{name} pending")
+        case Abandoned():
+            return f"{name} abandoned"
+        case Failed(why=why):
+            return terminal.paint(Ink.RED, f"{name} failed: {why}")
+
+
 def describe_proofs(
     proofs: Mapping[str, ProofStatus | ProofPhase], terminal: Terminal
 ) -> str:
-    """Each authority with the state of its proof, as `local complete,
-    ots pending`: complete in green, pending in yellow, failed in red,
-    abandoned in no colour."""
-    words = []
-    for name, proof in proofs.items():
-        match proof:
-            case Complete() | ProofPhase.COMPLETE:
-                words.append(terminal.paint(Ink.GREEN, f"{name} complete"))
-            case Pending() | ProofPhase.PENDING:
-                words.append(terminal.paint(Ink.YELLOW, f"{name} pending"))
-            case Abandoned():
-                words.append(f"{name} abandoned")
-            case Failed(why=why):
-                words.append(terminal.paint(Ink.RED, f"{name} failed: {why}"))
-    return ", ".join(words)
+    """Every proof on one line, as `local complete, ots pending`."""
+    return ", ".join(
+        describe_proof(name, proof, terminal) for name, proof in proofs.items()
+    )
+
+
+def describe_path_change(event: FileEvent) -> str:
+    """The vault's kind of change and the path, as `added    docs/a.pdf`."""
+    match event:
+        case FileAdded(path=path):
+            return f"added    {path}"
+        case FileChanged(path=path):
+            return f"changed  {path}"
+        case FileDeleted(path=path):
+            return f"deleted  {path}"
+        case FileMoved(from_path=from_path, to_path=to_path):
+            return f"moved    {from_path} -> {to_path}"
+
+
+_VERB_FOR_CHANGE = {
+    FileAdded: "tax add",
+    FileMoved: "tax add",
+    FileChanged: "tax amend",
+    FileDeleted: "tax rm",
+}
 
 
 def describe_change(event: FileEvent) -> str:
-    """One owner's change as the status prints it: the vault's kind of
-    change, the path, and the verb that classifies it."""
-    match event:
-        case FileAdded(path=path):
-            return f"added    {path}  (tax add)"
-        case FileChanged(path=path):
-            return f"changed  {path}  (tax amend)"
-        case FileDeleted(path=path):
-            return f"deleted  {path}  (tax rm)"
-        case FileMoved(from_path=from_path, to_path=to_path):
-            return f"moved    {from_path} -> {to_path}  (tax add)"
+    """One owner's change as the status prints it: the path change and
+    the verb that classifies it."""
+    return f"{describe_path_change(event)}  ({_VERB_FOR_CHANGE[type(event)]})"
+
+
+def _changed_paths(changes: Changes, only: str | None) -> list[str]:
+    """Every changed path as `--files` prints it, added first, then
+    changed, deleted and moved; with `only`, the lines about that path."""
+    events: list[FileEvent] = [
+        *(FileAdded(p) for p in sorted(changes.added)),
+        *(FileChanged(p) for p in sorted(changes.changed)),
+        *(FileDeleted(p) for p in sorted(changes.deleted)),
+        *(
+            FileMoved(old, new)
+            for new, (old, _) in sorted(changes.moved.items())
+        ),
+    ]
+    if only is not None:
+        events = [e for e in events if only in paths_of(e)]
+    return [describe_path_change(event) for event in events]
+
+
+def describe_seal_entry(
+    entry: SealEntry, files: bool, only: str | None, terminal: Terminal
+) -> tuple[str, list[str]]:
+    """One seal as `log` prints it: the title line, and under it three
+    groups with a `---` line between them: a line per proof; the events
+    of the log it covers, type and fields, with the vault's own events;
+    and with `files` every changed path."""
+    seal = entry.seal
+    title = f"seal {seal.id}  {seal.record.time.isoformat(sep=' ')}"
+    proofs = [
+        describe_proof(name, proof, terminal)
+        for name, proof in entry.proofs.items()
+    ]
+    events = []
+    if not entry.logs:
+        events.append("no log")
+    for event in entry.events:
+        fields = "  ".join(f"{k}: {v}" for k, v in event.fields.items())
+        events.append(f"{event.type}  {fields}".rstrip())
+    events.extend(describe_vault_event(e) for e in entry.authority_events)
+    groups = [proofs, events]
+    if files:
+        groups.append(_changed_paths(entry.changes, only))
+    lines: list[str] = []
+    for group in groups:
+        if group and lines:
+            lines.append("---")
+        lines.extend(group)
+    return title, lines
 
 
 def describe_vault_event(event: Event) -> str:
@@ -318,6 +425,26 @@ async def _status(terminal: Terminal) -> int:
             heading="Vault",
         )
     return 0
+
+
+async def _log(args: argparse.Namespace, terminal: Terminal) -> None:
+    """Stream the seals through the pager, one segment per seal with its
+    title in yellow, as git shows a commit."""
+    root = find_business_dir(Path.cwd())
+    only = None
+    if args.only_pending:
+        entries = pending_history(root)
+    elif args.path is not None:
+        [only] = relative_paths(root, [args.path])
+        entries = path_history(root, only)
+    else:
+        entries = walk_history(root)
+    files = args.files or only is not None
+    pager = pager_command(args.no_pager, terminal.stream)
+    with paged_terminal(terminal.stream, terminal.colour, pager) as paged:
+        async for entry in entries:
+            title, lines = describe_seal_entry(entry, files, only, paged)
+            paged.segment(lines, heading=title, heading_ink=Ink.YELLOW)
 
 
 async def _classify(args: argparse.Namespace, terminal: Terminal) -> None:
@@ -443,6 +570,8 @@ async def _run(args: argparse.Namespace, terminal: Terminal) -> int:
             return await _check(args.what, args.seal, terminal)
         case "status":
             return await _status(terminal)
+        case "log":
+            await _log(args, terminal)
         case "add" | "rm" | "amend":
             await _classify(args, terminal)
         case "reset":
@@ -533,3 +662,9 @@ async def main(argv: list[str]) -> int:
     except (TaxError, VaultError) as error:
         print(f"tax: {error}", file=sys.stderr)
         return 1
+    except BrokenPipeError:
+        # The reader went away, as `head` does once it has its lines;
+        # nothing is wrong. Stdout is pointed at nothing so that the
+        # interpreter's final flush does not complain about the pipe.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0

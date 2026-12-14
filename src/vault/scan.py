@@ -101,7 +101,7 @@ class Changes:
         )
 
 
-def _pair_moves(
+def pair_moves(
     added: dict[str, Digest], deleted: dict[str, Digest]
 ) -> dict[str, tuple[str, Digest]]:
     """Pair deletions and additions of the same bytes in path order and
@@ -131,5 +131,5 @@ def compare_manifests(old: Manifest, new: Manifest) -> Changes:
         for p, d in new.files.items()
         if p in old.files and old.files[p] != d
     }
-    moved = _pair_moves(added, deleted)
+    moved = pair_moves(added, deleted)
     return Changes(added, changed, deleted, moved)

@@ -13,7 +13,8 @@ its own. Between two seals only the directories on the path to a changed
 file get a new listing; every unchanged subtree keeps its hash and is the
 same object in the store, shared by both seals. Entries are sorted and the
 YAML is deterministic, so the same directory contents always produce the
-same object.
+same object. Comparing two trees therefore reads only the listings whose
+digests differ, a few objects for a change deep in a tree of any size.
 """
 
 from collections.abc import Mapping
@@ -27,6 +28,7 @@ from vault.errors import VaultError
 from vault.hashing import Digest
 from vault.manifest import Manifest, check_relpath, parse_digest
 from vault.objects import ObjectStore
+from vault.scan import Changes, pair_moves
 
 VERSION = 1
 
@@ -193,3 +195,91 @@ async def read_subtree(store: ObjectStore, root: Digest, path: str) -> Manifest:
     files: dict[str, Digest] = {}
     await _read_listing(store, digest, prefix, files)
     return Manifest(files)
+
+
+async def digest_at(
+    store: ObjectStore, root: Digest | None, path: str
+) -> Digest | None:
+    """The digest the tree at `root` has for `path`, a file's bytes or a
+    directory's listing, reading one listing per component; None when
+    the tree has no such path, and for `root` None, the empty tree."""
+    if root is None:
+        return None
+    components = check_relpath(path).split("/")
+    digest = root
+    for index, name in enumerate(components):
+        entry = (await _read_tree_object(store, digest)).entries.get(name)
+        if entry is None:
+            return None
+        is_last = index == len(components) - 1
+        if entry.kind is not EntryKind.TREE and not is_last:
+            return None
+        digest = entry.digest
+    return digest
+
+
+async def _files_of(
+    store: ObjectStore, entry: TreeEntry, path: str, into: dict[str, Digest]
+) -> None:
+    """Every file the entry at `path` stands for: itself, or all below."""
+    if entry.kind is EntryKind.TREE:
+        await _read_listing(store, entry.digest, path + "/", into)
+    else:
+        into[path] = entry.digest
+
+
+async def _compare_listings(
+    store: ObjectStore,
+    old: Digest | None,
+    new: Digest | None,
+    prefix: str,
+    added: dict[str, Digest],
+    changed: dict[str, tuple[Digest, Digest]],
+    deleted: dict[str, Digest],
+) -> None:
+    old_tree = Tree() if old is None else await _read_tree_object(store, old)
+    new_tree = Tree() if new is None else await _read_tree_object(store, new)
+    for name in sorted(old_tree.entries.keys() | new_tree.entries.keys()):
+        before = old_tree.entries.get(name)
+        after = new_tree.entries.get(name)
+        if before == after:
+            continue
+        path = prefix + name
+        match before, after:
+            case (
+                TreeEntry(kind=EntryKind.TREE, digest=was),
+                TreeEntry(kind=EntryKind.TREE, digest=now),
+            ):
+                await _compare_listings(
+                    store, was, now, path + "/", added, changed, deleted
+                )
+            case (
+                TreeEntry(kind=EntryKind.FILE, digest=was),
+                TreeEntry(kind=EntryKind.FILE, digest=now),
+            ):
+                changed[path] = (was, now)
+            case _:
+                # One side only, or a file where a directory was: every
+                # file below the old entry is deleted, below the new one
+                # added, and the move pairing finds what merely moved.
+                if before is not None:
+                    await _files_of(store, before, path, deleted)
+                if after is not None:
+                    await _files_of(store, after, path, added)
+
+
+async def compare_trees(
+    store: ObjectStore, old_root: Digest | None, new_root: Digest
+) -> Changes:
+    """The changes from the tree at `old_root` to the one at `new_root`,
+    as `compare_manifests` gives them for the two manifests, reading only
+    the listings whose digests differ. `old_root` None is the empty tree,
+    for the first seal."""
+    added: dict[str, Digest] = {}
+    changed: dict[str, tuple[Digest, Digest]] = {}
+    deleted: dict[str, Digest] = {}
+    await _compare_listings(
+        store, old_root, new_root, "", added, changed, deleted
+    )
+    moved = pair_moves(added, deleted)
+    return Changes(added, changed, deleted, moved)

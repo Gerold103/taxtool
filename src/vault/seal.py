@@ -33,7 +33,7 @@ the ProofStatus of each authority it asked.
 
 import asyncio
 import os
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -368,6 +368,26 @@ async def latest_seal(home: Path) -> Seal | None:
     """The seal the state names as the newest; None before the first."""
     state = await read_vault_state(home)
     return None if state is None else await load_seal(home, state.head)
+
+
+async def previous_seal(home: Path, seal: Seal) -> Seal | None:
+    """The seal that `seal`'s `previous` link names, as written, loaded
+    from its directory; None at the first seal. Raises where the link
+    cannot be followed; `verify_history` says what is wrong with it."""
+    previous = seal.record.previous
+    return None if previous is None else await load_seal(home, previous.seal)
+
+
+async def walk_seals(home: Path) -> AsyncIterator[tuple[Seal, Seal | None]]:
+    """The seals from the newest the state names down the `previous`
+    links, each with the seal before it, None for the first: the walk
+    loads the seal before as its next step, and what a seal changed is
+    read against it. A walk holds two seals and lists nothing."""
+    seal = await latest_seal(home)
+    while seal is not None:
+        before = await previous_seal(home, seal)
+        yield seal, before
+        seal = before
 
 
 def home_relative_to_root(root: Path, home: Path) -> PurePosixPath:

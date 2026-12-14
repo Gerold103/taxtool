@@ -50,6 +50,7 @@ from vault.seal import (
     latest_seal,
     load_seal,
     object_store,
+    previous_seal,
     proof_dir,
     proofs_are_settled,
     read_abandoned_marker,
@@ -349,9 +350,12 @@ class _Verifier:
                     f"{seal.id - 1}",
                 )
             )
-        before = await self.load(previous.seal)
-        if before is None:
+        try:
+            before = await previous_seal(self.home, seal)
+        except VaultError as error:
+            self.findings.append(Finding(previous.seal, str(error)))
             return None
+        assert before is not None
         if previous.sha256 != before.root:
             self.findings.append(
                 Finding(

@@ -20,7 +20,8 @@ from typing import Any
 
 import yaml
 
-from taxtool.business import LOGS_DIR, tax_dir, var_dir
+from taxtool.business import LOGS_DIR, TAX_DIR, tax_dir, var_dir
+from taxtool.errors import TaxError
 
 LOG_TEMP_FILE = "log.yaml.tmp"
 NUMBER_WIDTH = 6
@@ -38,6 +39,43 @@ class LogEvent:
 
     def to_mapping(self) -> dict[str, Any]:
         return {"type": self.type, "time": self.time, **self.fields}
+
+
+def is_log_path(path: str) -> bool:
+    """Whether a path relative to the data root is a log's, by its place
+    under `.tax/logs/` and its name."""
+    parts = path.split("/")
+    return (
+        len(parts) == 6
+        and parts[:2] == [TAX_DIR, LOGS_DIR]
+        and _LOG_NAME.fullmatch(parts[-1]) is not None
+    )
+
+
+def parse_log(text: str, what: str) -> list[LogEvent]:
+    """The events a log holds, in order; `what` names the log in the
+    error for a file that is not a log."""
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        raise TaxError(f"{what}: not YAML") from error
+    if not isinstance(data, list):
+        raise TaxError(f"{what}: a log is a list of events")
+    events = []
+    for index, item in enumerate(data):
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("type"), str)
+            or not isinstance(item.get("time"), str)
+        ):
+            raise TaxError(
+                f"{what}: event {index + 1} needs a type and a time first"
+            )
+        fields = {
+            str(k): v for k, v in item.items() if k not in ("type", "time")
+        }
+        events.append(LogEvent(item["type"], item["time"], fields))
+    return events
 
 
 def log_day_dir(root: Path, day: date) -> Path:

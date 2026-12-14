@@ -285,21 +285,33 @@ events and master data that refer to it. `export` writes the files of
 one entry into DIR under their file names, from the bytes in the store,
 as the last event of the entry fixed them.
 
-    tax log [--only-pending] [--files] [PATH]
+    tax log [--only-pending] [--files] [--no-pager] [PATH]
 
-Prints the seals from the newest back, as git prints commits: for each
-its id, its time, every authority with its proof complete, pending or
-abandoned, the events of the log the seal covers and the vault's own
-events it recorded, an authority added, changed or removed. The log
-needs no index to be found: it is the one file under `.tax/logs/` that
-is new in the seal's tree against the previous seal's, and the walk that
-finds it descends only into the listings whose digest differs, four for
-a path by year, month and day. `--only-pending` keeps the seals with a
-pending proof, the ones `seal complete` and `seal abandon` act on.
-`--files` adds every path added, changed, deleted or moved against the
-previous seal, from the same walk. With PATH, only the seals at which
-that path changed, appeared or went away are printed: the history of one
-file.
+Prints the seals from the newest back, as git prints commits, one
+segment per seal: its title in yellow, `seal 3  2026-12-11
+18:24:41+00:00`, then a line per authority with its proof complete,
+pending, abandoned or failed, a `---` line, the events of the log the
+seal covers, each as its type and its fields, `no log` for a seal that
+covers none, and the vault's own events, an authority added, changed or
+removed; the changed paths of `--files` follow another `---` line. The
+seals are walked from the newest down their `previous` links, one at a
+time, and each is read against the one before: the log needs no index
+to be found, since it is the one file under `.tax/logs/` that is new in
+the seal's tree against the previous seal's, and the tree comparison
+descends only into the listings whose digest differs, four for a path
+by year, month and day. The proof phases are read with the authorities
+as the seal's own tree lists them, so a removed authority still names
+its proof. When stdout is a terminal the seals stream into `$PAGER`,
+`less -FRX` when unset, so the walk pauses while the pager's pipe is
+full and ends when the pager is quit; `--no-pager` prints directly.
+`--only-pending` prints the seals the vault's state lists as pending,
+the ones `seal complete` and `seal abandon` act on, loaded directly and
+not walked. `--files` adds every path added, changed, deleted or moved
+against the previous seal, from the same comparison, the log and the
+authority files among them. With PATH, only the seals at which that
+path changed, appeared or went away are printed, with that change under
+each: the history of one file, decided per seal by a descent of the
+path's depth into both trees.
 
     tax fifo [--year YYYY] [--currency CODE]
 

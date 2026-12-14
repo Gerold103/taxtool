@@ -41,8 +41,10 @@ from vault.seal import (
     proof_dir,
     read_proof_phases,
     read_state,
+    seal_dir,
     state_file,
     unsealed_paths,
+    walk_seals,
 )
 
 A = digest_bytes(b"a")
@@ -205,6 +207,28 @@ async def test_latest_and_load(
     newest = await latest_seal(home)
     assert newest is not None and newest.id == 2
     assert (await load_seal(home, 1)).record.time == NOW
+
+
+async def test_the_walk_follows_the_links_from_the_newest_seal_down(
+    root: Path, home: Path, local_authority: LocalHmacAuthority
+) -> None:
+    async def ids() -> list[tuple[int, int | None]]:
+        return [
+            (seal.id, None if before is None else before.id)
+            async for seal, before in walk_seals(home)
+        ]
+
+    assert await ids() == []
+    for time in (NOW, LATER, LATER):
+        await create_seal(root, home, [local_authority], time)
+    assert await ids() == [(3, 2), (2, 1), (1, None)]
+    # The walk follows the link as written, and a link that cannot be
+    # followed is an error here; `verify_history` makes it a finding.
+    state_file(home).write_text(VaultState(2, ()).to_yaml())
+    assert await ids() == [(2, 1), (1, None)]
+    shutil.rmtree(seal_dir(home, 1))
+    with pytest.raises(VaultError, match="no record at"):
+        await ids()
 
 
 def test_state_round_trips_and_is_readable_by_hand() -> None:

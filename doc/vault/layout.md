@@ -108,7 +108,11 @@ object in the store, shared by both seals. A directory that never
 changes again costs one entry in its parent's listing per seal, however
 large it is. A subtree together with the listings on its path to the
 root is a self-contained proof of that subtree, which can be handed over
-on its own.
+on its own. The same sharing makes two trees cheap to compare: the
+comparison descends only into the listings whose digests differ, so
+what changed between two seals costs the listings on the paths to the
+changes, not the size of the data root. A single directory or file is
+read the same way, by the listings on its path alone.
 
 ## Seals
 
