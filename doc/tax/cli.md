@@ -161,14 +161,19 @@ everything that refers to it still does; removing it and adding it again
 would make a second entry and break every reference. `amend log` stages
 an edit made in place to a log file under `.tax/logs/`, the emergency
 repair of a log that a mistake made wrong to read; without it, a changed
-log is the failure state. `amend file` classifies a changed plain file,
-a master file with a new account or a contract the owner corrected. The
-next seal records `<kind>-amended` with the entry and its files,
-`log-amended` with the log's path or `file-amended` with the path, each
-with the reason, and covers the changed files; every version before
-stays in the seals that covered it. An entry's fields are not amended
-this way: a wrong fact is a new entry, and a field that is nonsense as
-written is corrected with `amend log` on the log that holds it.
+log is the failure state. It reads the edited file first and refuses one
+that is not a log of well-formed events, listing every problem as `check
+logs` would name it, so that no seal records an amendment that check
+would find malformed; what passes at staging is what gets sealed, since
+`seal` refuses a staged file that changed since. `amend file` classifies
+a changed plain file, a master file with a new account or a contract the
+owner corrected. The next seal records `<kind>-amended` with the entry
+and its files, `log-amended` with the log's path or `file-amended` with
+the path, each with the reason, and covers the changed files; every
+version before stays in the seals that covered it. An entry's fields are
+not amended this way: a wrong fact is a new entry, and a field that is
+nonsense as written is corrected with `amend log` on the log that holds
+it.
 
     tax reset [PATH ...]
 

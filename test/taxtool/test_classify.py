@@ -30,7 +30,11 @@ from vault.seal import object_store
 
 CONTRACT = "docs/contract.pdf"
 LOG = ".tax/logs/2026/12/05/log_000001.yaml"
-LOG_TEXT = "- type: file-added\n  path: notes.txt\n"
+LOG_TEXT = (
+    "- type: file-added\n"
+    "  time: '2026-12-05 10:00:00+01:00'\n"
+    "  path: notes.txt\n"
+)
 
 
 @pytest.fixture
@@ -192,6 +196,36 @@ async def test_amend_log_refuses_what_is_not_an_edited_log(
         await stage_amended_log(business, LOG, "why")
     with pytest.raises(TaxError, match="a reason is needed"):
         await stage_amended_log(business, LOG, "")
+
+
+async def test_amend_log_refuses_an_edit_that_breaks_the_log(
+    business: Path,
+) -> None:
+    """What passes at staging is what gets sealed, since `seal` refuses
+    a staged file that changed since, so the edited log is held to the
+    rules here and every problem is listed at once."""
+    (business / LOG).write_text(
+        LOG_TEXT.replace("  path: notes.txt\n", "  why: 1\n")
+        + "- type: file-lost\n  time: '2026-12-05 10:00:00+01:00'\n"
+    )
+    with pytest.raises(TaxError) as refused:
+        await stage_amended_log(business, LOG, "why")
+    assert str(refused.value) == (
+        f"{LOG}: event 1: path is missing\n"
+        f"{LOG}: event 1: why is not a field of file-added\n"
+        f"{LOG}: event 2: unknown type 'file-lost'\n"
+        "fix the log and stage it again"
+    )
+    (business / LOG).write_text("- 1\n")
+    with pytest.raises(TaxError) as refused:
+        await stage_amended_log(business, LOG, "why")
+    assert str(refused.value) == (
+        f"{LOG}: event 1 needs a type and a time first\n"
+        "fix the log and stage it again"
+    )
+    status = await read_status(business)
+    assert status.stage.is_empty()
+    assert status.failure == [FileChanged(LOG)]
 
 
 async def test_a_staged_file_changed_since_is_stale(business: Path) -> None:

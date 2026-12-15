@@ -377,9 +377,11 @@ file in place and stages the edit. The next seal records a `log-amended`
 event with the log's path and the reason and lists the edited file as
 changed, so every reader from then on reads the corrected log, and the
 version before the edit stays in the store and in the tree of every seal
-that covered it, reachable by `checkout` of such a seal. Nothing checks
-what the edit changed; `tax check logs` checks the result like every
-log. Deleting a log is not an amendment and stays tampering.
+that covered it, reachable by `checkout` of such a seal. `amend log`
+holds the edited file to the rules of a log, well-formed events of known
+types with their fields, and refuses it otherwise; what the edit changed
+is not judged, and `tax check logs` checks the result like every log.
+Deleting a log is not an amendment and stays tampering.
 
 A plain file is amended with `tax amend file PATH --why TEXT`, which
 classifies a changed file that belongs to no entry, a master file with a

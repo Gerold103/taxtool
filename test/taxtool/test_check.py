@@ -19,7 +19,8 @@ from taxtool.classify import (
 from taxtool.init import init_business_dir
 from taxtool.logs import LogEvent, write_log
 from taxtool.seal import seal_business
-from vault.hashing import digest_bytes
+from taxtool.stage import Stage, StagedLog, save_stage
+from vault.hashing import digest_bytes, digest_file
 from vault.seal import VaultState, object_store, state_file
 
 CONTRACT = "docs/contract.pdf"
@@ -169,7 +170,11 @@ async def test_a_log_is_checked_as_it_is_on_disk(kept: Path) -> None:
     assert [str(f) for f in await check_logs(kept)] == [
         f"{rel}: event 1: extra is not a field of file-added"
     ]
-    await stage_amended_log(kept, rel, "a word added")
+    # `amend log` refuses a broken log, so one is sealed only past the
+    # tool, as by an older version with fewer rules: the stage is
+    # written by hand.
+    broken = StagedLog(rel, await digest_file(kept / rel), "a word added")
+    await save_stage(kept, Stage((broken,)))
     await seal_business(kept, LATER)
     assert [str(f) for f in await check_logs(kept)] == [
         f"{rel}: event 1: extra is not a field of file-added"

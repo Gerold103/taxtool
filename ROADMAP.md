@@ -9,9 +9,6 @@ commits; an item leaves this file when it lands.
 
 ## Phase 1: records and seals
 
-- `seal` parses a staged log amendment before sealing and refuses one
-  that is not a valid log, so that `check logs` never finds a sealed
-  amendment broken.
 - Entries of five kinds, document, invoice, payment, conversion and
   asset, each with files and a comment, payments categorised by the
   names in `.tax/law/`: `add` of each kind, from options or from a
@@ -116,6 +113,10 @@ Alternatives considered and dropped, so that nobody re-derives them.
   that completes later, OpenTimestamps, does not age.
 - `check stage`: `status` reports a staged file changed since staging and
   `seal` refuses it.
+- Holding an edited log to the rules at `seal` rather than at `amend
+  log`: the stage keeps the file's digest and `seal` refuses a staged
+  file that changed since, so the log that passed at staging is the log
+  sealed, and the owner sees the problems while still in the file.
 - Period directories under `.tax/`: periods are date ranges over the
   logs, and the FIFO ledger is replayed from them.
 - Treating taxtool's own files as exempt from classification: it would

@@ -17,6 +17,7 @@ from pathlib import Path
 
 from taxtool.business import LOGS_DIR, TAX_DIR, var_dir, vault_home
 from taxtool.errors import TaxError
+from taxtool.logs import event_problems, read_log_file
 from taxtool.stage import (
     FileChange,
     Stage,
@@ -191,10 +192,31 @@ async def stage_amended_files(
     return staged
 
 
+async def _check_edited_log(root: Path, path: str) -> None:
+    """The edited log, as it is on disk, is a log of well-formed events;
+    the stage records its digest and `seal` refuses a staged file that
+    changed since, so what passes here is what gets sealed, and no seal
+    records an amendment `check logs` would find malformed."""
+    try:
+        events = await read_log_file(root, path)
+    except TaxError as error:
+        problems = [str(error)]
+    else:
+        problems = [
+            f"{path}: event {index}: {what}"
+            for index, event in enumerate(events, 1)
+            for what in event_problems(event)
+        ]
+    if problems:
+        problems.append("fix the log and stage it again")
+        raise TaxError("\n".join(problems))
+
+
 async def stage_amended_log(root: Path, path: str, why: str) -> StagedLog:
-    """`tax amend log`: a log the last seal lists, edited in place. It is
-    the way out of the failure state a changed log makes, so it does not
-    refuse in that state; a log no seal lists cannot be amended."""
+    """`tax amend log`: a log the last seal lists, edited in place, held
+    to the rules of a log before it is staged. It is the way out of the
+    failure state a changed log makes, so it does not refuse in that
+    state; a log no seal lists cannot be amended."""
     _check_reason(why)
     if not path.startswith(f"{TAX_DIR}/{LOGS_DIR}/"):
         raise TaxError(f"{path} is not a log: tax amend file")
@@ -218,6 +240,7 @@ async def stage_amended_log(root: Path, path: str, why: str) -> StagedLog:
             raise TaxError(
                 f"{path} is not a log changed since seal {status.newest.id}"
             )
+    await _check_edited_log(root, path)
     staged = StagedLog(path, await digest_file(root / path), why)
     await _stage_more(root, status, [staged], replaced)
     return staged
