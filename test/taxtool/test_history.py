@@ -10,7 +10,7 @@ from taxtool.authority import (
     add_authority,
     remove_authority,
 )
-from taxtool.business import init_business_dir, vault_home
+from taxtool.business import vault_home
 from taxtool.classify import (
     stage_added_files,
     stage_amended_files,
@@ -22,6 +22,7 @@ from taxtool.history import (
     pending_history,
     walk_history,
 )
+from taxtool.init import init_business_dir
 from taxtool.seal import abandon_business_proof, seal_business
 from vault.authorities import ProofPhase
 from vault.events import AuthorityAdded
@@ -68,11 +69,14 @@ async def test_the_walk_gives_every_seal_with_what_it_recorded(
     assert [e.seal.id for e in entries] == [4, 3, 2, 1]
     fourth, third, second, first = entries
     assert first.proofs == {"local": ProofPhase.COMPLETE}
-    assert first.logs == ()
-    assert first.events == ()
+    assert list(first.logs) == [".tax/logs/2026/11/27/log_000001.yaml"]
+    assert {e.type for e in first.events} == {"file-added"}
+    assert ".tax/master/business.yaml" in {
+        e.fields["path"] for e in first.events
+    }
     assert first.authority_events == (AuthorityAdded("local"),)
     assert ".tax/master/business.yaml" in first.changes.added
-    assert second.logs == ()
+    assert second.logs == {}
     assert second.authority_events == ()
     assert set(second.changes.changed) == {
         ".tax/master/accounts.yaml",
@@ -80,7 +84,7 @@ async def test_the_walk_gives_every_seal_with_what_it_recorded(
         ".tax/master/business.yaml",
         ".tax/master/counterparties.yaml",
     }
-    assert third.logs == (LOG,)
+    assert third.logs.keys() == {LOG}
     assert [(e.type, e.fields.get("path")) for e in third.events] == [
         ("file-added", "new.txt"),
         ("file-moved", None),
@@ -96,7 +100,7 @@ async def test_the_walk_gives_every_seal_with_what_it_recorded(
     assert set(third.changes.changed) == {"edit.txt"}
     assert set(third.changes.deleted) == {"old.txt"}
     assert set(third.changes.moved) == {"docs/lease.pdf"}
-    assert fourth.logs == ()
+    assert fourth.logs == {}
     assert fourth.authority_events == (AuthorityAdded("second"),)
     assert fourth.proofs == {
         "local": ProofPhase.COMPLETE,
@@ -141,4 +145,4 @@ async def test_the_pending_view_is_the_states_list(business: Path) -> None:
     state_file(vault_home(business)).write_text(VaultState(4, (3, 1)).to_yaml())
     pending = [entry async for entry in pending_history(business)]
     assert [e.seal.id for e in pending] == [3, 1]
-    assert pending[0].logs == (LOG,)
+    assert pending[0].logs.keys() == {LOG}

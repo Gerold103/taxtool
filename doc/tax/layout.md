@@ -55,7 +55,9 @@ Everything taxtool writes is under `.tax/`, and all of it is sealed.
 that mirrors `.tax/` with `README.md`, `master/`, `law/` and
 `templates/` as they are on the first day, and seals it at once as seal
 1, over `.tax/` alone: the owner's files already in the directory are
-changes to classify, like every file that comes later.
+changes to classify, like every file that comes later. Seal 1 covers a
+log like every seal, one `file-added` event per skeleton file, so that
+every sealed change has its event from the first seal on.
 
 `README.md` is one page for a person who opens the folder without the
 tool: what the directories hold and how to verify a seal with standard

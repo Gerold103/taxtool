@@ -99,7 +99,8 @@ async def test_check_without_findings_says_so(
     capsys.readouterr()
     assert await main(["check"]) == 0
     assert capsys.readouterr().out == (
-        "master: no findings\n\nlaw: no findings\n\nvault: no findings\n"
+        "master: no findings\n\nlaw: no findings\n\nlogs: no findings\n\n"
+        "vault: no findings\n"
     )
 
 
@@ -118,7 +119,14 @@ async def test_check_runs_every_check_and_reports_each(
     lines = capsys.readouterr().out.splitlines()
     assert lines[0] == "master"
     assert lines[1].startswith("  master/addresses.yaml: ")
-    assert lines[-4:] == ["", "law: no findings", "", "vault: no findings"]
+    assert lines[-6:] == [
+        "",
+        "law: no findings",
+        "",
+        "logs: no findings",
+        "",
+        "vault: no findings",
+    ]
     assert await main(["check", "seal", "1"]) == 0
     assert capsys.readouterr().out == "seal 1: no findings\n"
     assert await main(["check", "seal"]) == 1
@@ -346,7 +354,7 @@ async def test_seal_commands_print_the_seal_and_its_proofs(
     lines = capsys.readouterr().out.splitlines()
     assert lines[0] == "Seal 2: local complete"
     assert lines[1].startswith("Wrote .tax/logs/20")
-    assert lines[1].endswith("/log_000001.yaml with 5 events.")
+    assert lines[1].endswith("/log_000002.yaml with 5 events.")
     assert await main(["seal"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         "Seal 3: local complete",
@@ -462,12 +470,13 @@ async def test_log_streams_the_seals_newest_first(
     )
     blank = lines.index("")
     assert lines[blank + 1].startswith("seal 1  20")
-    assert lines[blank + 2 :] == [
+    assert lines[blank + 2 : blank + 5] == [
         "  local complete",
         "  ---",
-        "  no log",
-        "  authority local added",
+        "  file-added  path: .tax/README.md  comment: copied by tax init "
+        "from the skeleton",
     ]
+    assert lines[-1] == "  authority local added"
     assert await main(["log", "--no-pager", "a.txt"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].startswith("seal 2  20")

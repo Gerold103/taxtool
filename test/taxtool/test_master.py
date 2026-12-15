@@ -7,9 +7,9 @@ import pytest
 from support.master import ADDRESSES, FILES, write_master
 from support.seals import NOW
 from support.yamledit import Edit, drop_key, edit_yaml_file, set_key
-from taxtool.business import init_business_dir
 from taxtool.check import Finding, is_id
 from taxtool.errors import TaxError
+from taxtool.init import init_business_dir
 from taxtool.master import (
     Account,
     Address,

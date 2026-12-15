@@ -34,7 +34,10 @@ freshly generated key, so that sealing works from the first day without
 a network; and `env/bin/tax`, a link to the command of the tool that ran
 `init`. It ends with seal 1, made with that authority over `.tax/` alone,
 so that the books start from a sealed baseline of the files as `init`
-wrote them. DIR may already hold the owner's files, which are untouched
+wrote them; like every seal, seal 1 covers a log, one `file-added` event
+per skeleton file it sealed, in UTC since the business has no timezone
+yet, so that no sealed change is without an event from the first seal
+on. DIR may already hold the owner's files, which are untouched
 and left out of that seal, so that they stay changes to classify like
 any later file; it may not already hold `.tax/`. It asks nothing; the
 owner edits the master files afterwards and `tax check master` says what
@@ -210,18 +213,34 @@ unknown field, no duplicate key, and `asset-purchase` under `out` and
 `asset-sale` under `in` present with `requires: asset`, since the tool
 computes the register of assets from them.
 
-`logs` reads every sealed log and nothing else: not the stage, not the
-changes since the last seal, which `tax status` reports and which no log
-records yet. Every file parses and holds events of known types with the
-fields `doc/tax/entries.md` requires; every id refers to
-master data that exists, every asset type to a key of the law files, and
-every category to one of the payment's direction; every entry name
-refers to an entry that exists at the end of
-the logs and is not removed, no name is added twice without a removal
-between, no removed entry is still referred to, and no amendment names
-an entry that does not exist at that point; and every file an entry
-names, in its added or an amended event, is listed by the seal that
-covers the log holding that event.
+`logs` checks every log in the version that is on disk, the one the
+books use, amended or not; it reads no stage and no changes since the
+last seal, which `tax status` reports and which no log records yet. It
+walks the seals from the newest down, as `tax log` does, and when it
+reaches the seal that added a log, it reads that log from `.tax/logs/`
+and holds it to everything, so that each log is checked once and the
+walk carries nothing. The log parses and holds events of known types
+with the fields `doc/tax/entries.md` requires, their times ISO 8601
+with an offset. Every event names a change that seal made as the event
+says, an added path among its additions, a moved one among its moves
+with that `from`, an amended or deleted one among its changes or
+deletions, a `log-amended` one a log among its changes; and every
+change a seal made is named by an event, except the log it added and
+the vault's own files under `.tax/.vault/`, so that nothing is sealed
+unexplained, from seal 1 on. The sealed older versions of a log are
+history: preserved in the store, shown by `tax log` and `checkout`,
+traceable through the `log-amended` events, and not judged again, so
+that a finding is mended by amending the log. A log missing from disk
+is a finding at its seal. With the entries come their rules: every id
+refers to master data that exists, every asset type to a key of the law
+files, and every category to one of the payment's direction; every
+entry name refers to an entry that exists at the end of the logs and is
+not removed, no name is added twice without a removal between, no
+removed entry is still referred to, and no amendment names an entry
+that does not exist at that point; and every file an entry names, in
+its added or an amended event, is listed by the seal that covers the
+log holding that event. Each finding names the log and the event, or
+the seal for a change without an event.
 
 The stage has no check of its own: `tax status` reports a staged file
 that changed since staging, and `tax seal` refuses it.

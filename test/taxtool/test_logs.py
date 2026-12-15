@@ -5,8 +5,18 @@ import pytest
 import yaml
 
 from support.seals import NOW
-from taxtool.business import init_business_dir, var_dir
-from taxtool.logs import LogEvent, log_day_dir, withdraw_log, write_log
+from taxtool.business import var_dir
+from taxtool.errors import TaxError
+from taxtool.init import init_business_dir
+from taxtool.logs import (
+    LogEvent,
+    event_problems,
+    is_log_path,
+    log_day_dir,
+    parse_log,
+    withdraw_log,
+    write_log,
+)
 
 DAY = date(2026, 12, 7)
 EVENTS = [
@@ -24,6 +34,64 @@ async def business(tmp_path: Path) -> Path:
     root = tmp_path / "biz"
     await init_business_dir(root, NOW)
     return root
+
+
+@pytest.mark.parametrize(
+    ("event", "problems"),
+    [
+        (EVENTS[0], []),
+        (EVENTS[1], []),
+        (
+            LogEvent("file-lost", "2026-12-07 10:00:00+01:00", {"path": "a"}),
+            ["unknown type 'file-lost'"],
+        ),
+        (
+            LogEvent("file-deleted", "yesterday", {"path": "a", "extra": 1}),
+            [
+                "time is not ISO 8601",
+                "why is missing",
+                "extra is not a field of file-deleted",
+            ],
+        ),
+        (
+            LogEvent("file-amended", "2026-12-07 10:00:00", {"path": 1}),
+            ["time has no offset", "why is missing", "path must be a string"],
+        ),
+        (
+            LogEvent("file-moved", "2026-12-07 10:00:00+01:00", {"to": "b"}),
+            ["from is missing"],
+        ),
+        (
+            LogEvent("log-amended", "2026-12-07T10:00:00+01:00", {"path": "a"}),
+            ["why is missing"],
+        ),
+    ],
+)
+def test_an_events_problems_are_told_by_its_type(
+    event: LogEvent, problems: list[str]
+) -> None:
+    assert event_problems(event) == problems
+
+
+def test_a_log_path_is_under_logs_by_day_with_the_name() -> None:
+    assert is_log_path(".tax/logs/2026/12/07/log_000001.yaml")
+    assert not is_log_path(".tax/logs/2026/12/log_000001.yaml")
+    assert not is_log_path(".tax/logs/2026/12/07/notes.yaml")
+    assert not is_log_path("logs/2026/12/07/log_000001.yaml")
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("a: [", "not YAML"),
+        ("{}", "a log is a list of events"),
+        ("- 3", "event 1 needs a type and a time first"),
+        ("- type: file-added\n", "event 1 needs a type and a time first"),
+    ],
+)
+def test_what_is_not_a_log_is_refused(text: str, problem: str) -> None:
+    with pytest.raises(TaxError, match=f"the log: {problem}"):
+        parse_log(text, "the log")
 
 
 async def test_a_log_is_written_as_the_events_in_order(business: Path) -> None:

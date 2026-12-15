@@ -13,8 +13,9 @@ from taxtool.authority import (
     remove_authority,
     set_authority_enabled,
 )
-from taxtool.business import init_business_dir, vault_home
+from taxtool.business import vault_home
 from taxtool.errors import TaxError
+from taxtool.init import init_business_dir
 from taxtool.status import read_status
 from vault.authorities.config import AuthorityConfig
 from vault.authorities.rfc3161 import CHAIN_FILE, Rfc3161Authority

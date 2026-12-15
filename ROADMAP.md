@@ -9,11 +9,9 @@ commits; an item leaves this file when it lands.
 
 ## Phase 1: records and seals
 
-- `check logs`: every sealed log parses and holds events of known types
-  with the required fields; every id and category resolves; every entry
-  name refers to an entry that exists and is not removed; no name added
-  twice without a removal between; no amendment of a missing entry;
-  every file an entry names listed by the seal covering the log.
+- `seal` parses a staged log amendment before sealing and refuses one
+  that is not a valid log, so that `check logs` never finds a sealed
+  amendment broken.
 - Entries of five kinds, document, invoice, payment, conversion and
   asset, each with files and a comment, payments categorised by the
   names in `.tax/law/`: `add` of each kind, from options or from a
@@ -21,7 +19,17 @@ commits; an item leaves this file when it lands.
   `show`, `export`; and `fifo` for the currency lots. One table of kinds
   with their fields, from which the options, the templates, the
   validation and the events derive, so a sixth kind is one table row.
-  See `doc/tax/entries.md` and `doc/tax/cli.md`.
+  Everything that derives state from the logs, `list`, `show`, `export`
+  and `fifo`, reads the logs as they are on disk, the amended versions
+  `check logs` holds to its rules, so that a typo amended later does
+  not spoil the books forever; each refuses the failure state and
+  validates what it reads as it reads it. `check logs` gains the entry
+  rules: every
+  id and category resolves; every entry name refers to an entry that
+  exists and is not removed; no name added twice without a removal
+  between; no amendment of a missing entry; every file an entry names
+  listed by the seal covering the log. See `doc/tax/entries.md` and
+  `doc/tax/cli.md`.
 
 ## Phase 2: hand-over and housekeeping
 

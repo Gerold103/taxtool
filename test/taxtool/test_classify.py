@@ -4,7 +4,7 @@ import pytest
 
 from support.business import seal_everything
 from support.seals import LATER, NOW
-from taxtool.business import init_business_dir, var_dir, vault_home
+from taxtool.business import var_dir, vault_home
 from taxtool.classify import (
     reset_everything,
     reset_hard,
@@ -15,6 +15,7 @@ from taxtool.classify import (
     stage_deleted_files,
 )
 from taxtool.errors import TaxError
+from taxtool.init import init_business_dir
 from taxtool.stage import (
     FileChange,
     StagedFile,

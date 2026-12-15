@@ -5,8 +5,9 @@ import pytest
 
 from support.business import seal_everything
 from support.seals import LATER, NOW
-from taxtool.business import init_business_dir, unsealed_paths, vault_home
+from taxtool.business import unsealed_paths, vault_home
 from taxtool.errors import TaxError
+from taxtool.init import init_business_dir
 from taxtool.status import BusinessStatus, paths_of, read_status
 from vault.authorities import ProofPhase
 from vault.authorities.local_hmac import TOKEN_FILE

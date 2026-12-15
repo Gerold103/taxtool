@@ -16,9 +16,17 @@ from typing import Any
 
 from taxtool.business import vault_home
 from taxtool.errors import TaxError
+from taxtool.history import SealEntry, walk_history
+from taxtool.logs import (
+    LogEvent,
+    event_problems,
+    is_log_path,
+    read_log_file,
+)
 from taxtool.yamlfile import read_yaml_file
 from vault import verify
-from vault.seal import Failed, SealStatus
+from vault.scan import Changes
+from vault.seal import Failed, SealStatus, home_relative_to_root
 
 PLACEHOLDER = "<replace>"
 _ID = re.compile(r"[a-z][a-z0-9-]{0,62}")
@@ -186,3 +194,81 @@ async def check_seal(root: Path, seal_id: int) -> list[Finding]:
     verification = await verify.verify_seal(root, vault_home(root), seal_id)
     statuses = [] if verification.status is None else [verification.status]
     return _vault_findings(verification.findings, statuses)
+
+
+def _paths_the_event_explains(
+    event: LogEvent, changes: Changes
+) -> tuple[set[str], str | None]:
+    """The paths of the seal's changes that the event accounts for, and
+    what is wrong when the seal did not change them as the event says.
+    An event whose paths are missing or not strings accounts for
+    nothing; `event_problems` says so."""
+    fields = {k: v for k, v in event.fields.items() if isinstance(v, str)}
+    match event.type, fields:
+        case "file-added", {"path": path}:
+            if path in changes.added:
+                return {path}, None
+            return set(), f"the seal did not add {path}"
+        case "file-moved", {"from": old, "to": new}:
+            if changes.moved.get(new, (None,))[0] == old:
+                return {old, new}, None
+            return set(), f"the seal did not move {old} to {new}"
+        case "file-amended" | "log-amended", {"path": path}:
+            if path in changes.changed:
+                return {path}, None
+            return set(), f"the seal did not change {path}"
+        case "file-deleted", {"path": path}:
+            if path in changes.deleted:
+                return {path}, None
+            return set(), f"the seal did not delete {path}"
+    return set(), None
+
+
+async def _log_findings(
+    root: Path, entry: SealEntry, vault: str
+) -> list[Finding]:
+    """The findings about one seal: every log it added, read from disk
+    in its current version, is a log of well-formed events, each naming
+    a change the seal made; and every change the seal made is named by
+    an event, except the logs it added and the vault's own files under
+    `vault`. The sealed versions of a log are history and not judged;
+    the disk holds the version the books use, amended or not, and every
+    log is added by exactly one seal, so each is checked once."""
+    where_seal = f"seal {entry.seal.id}"
+    findings: list[Finding] = []
+    explained: set[str] = set()
+    for log in sorted(p for p in entry.changes.added if is_log_path(p)):
+        try:
+            events = await read_log_file(root, log)
+        except TaxError as error:
+            findings.append(Finding(where_seal, str(error)))
+            continue
+        for index, event in enumerate(events, 1):
+            where = f"{log}: event {index}"
+            findings.extend(
+                Finding(where, what) for what in event_problems(event)
+            )
+            paths, problem = _paths_the_event_explains(event, entry.changes)
+            explained |= paths
+            if problem is not None:
+                findings.append(Finding(where, problem))
+    for path in entry.changes.paths():
+        if path in explained or path.startswith(f"{vault}/"):
+            continue
+        if path in entry.changes.added and is_log_path(path):
+            continue
+        findings.append(Finding(where_seal, f"{path} changed without an event"))
+    return findings
+
+
+async def check_logs(root: Path) -> list[Finding]:
+    """`tax check logs`: every log, in its version on disk, holds events
+    of known types with their fields, each naming a change the seal
+    that added the log made, and every change a seal made is named by
+    an event; the seals are walked from the newest down and the
+    findings given oldest first."""
+    vault = str(home_relative_to_root(root, vault_home(root)))
+    findings: list[Finding] = []
+    async for entry in walk_history(root):
+        findings = [*await _log_findings(root, entry, vault), *findings]
+    return findings

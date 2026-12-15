@@ -5,9 +5,9 @@ import pytest
 
 from support.seals import NOW
 from support.yamledit import Edit, drop_key, edit_yaml_file, set_key
-from taxtool.business import init_business_dir
 from taxtool.check import Finding
 from taxtool.errors import TaxError
+from taxtool.init import init_business_dir
 from taxtool.law import AssetType, PaymentCategory, check_law, load_law
 
 CATEGORIES = "law/payment-categories.yaml"

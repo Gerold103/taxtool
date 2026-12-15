@@ -14,7 +14,7 @@ import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +39,69 @@ class LogEvent:
 
     def to_mapping(self) -> dict[str, Any]:
         return {"type": self.type, "time": self.time, **self.fields}
+
+
+@dataclass(frozen=True)
+class EventFields:
+    """The fields an event type carries besides `type` and `time`."""
+
+    required: frozenset[str]
+    optional: frozenset[str] = frozenset()
+
+
+EVENT_FIELDS: Mapping[str, EventFields] = {
+    "file-added": EventFields(frozenset({"path"}), frozenset({"comment"})),
+    "file-moved": EventFields(
+        frozenset({"from", "to"}), frozenset({"comment"})
+    ),
+    "file-amended": EventFields(frozenset({"path", "why"})),
+    "file-deleted": EventFields(frozenset({"path", "why"})),
+    "log-amended": EventFields(frozenset({"path", "why"})),
+}
+
+
+def event_problems(event: LogEvent) -> list[str]:
+    """What is wrong with one event as `doc/tax/entries.md` defines its
+    type: an unknown type, a time that is not ISO 8601 with an offset, a
+    required field missing, a field that is not a string, or one the
+    type does not have. Empty when the event is as it should be."""
+    problems = []
+    try:
+        if datetime.fromisoformat(event.time).tzinfo is None:
+            problems.append("time has no offset")
+    except ValueError:
+        problems.append("time is not ISO 8601")
+    fields = EVENT_FIELDS.get(event.type)
+    if fields is None:
+        problems.append(f"unknown type {event.type!r}")
+        return problems
+    for name in sorted(fields.required - event.fields.keys()):
+        problems.append(f"{name} is missing")
+    for name, value in event.fields.items():
+        if name not in fields.required | fields.optional:
+            problems.append(f"{name} is not a field of {event.type}")
+        elif not isinstance(value, str):
+            problems.append(f"{name} must be a string")
+    return problems
+
+
+def _read_log_file(root: Path, path: str) -> list[LogEvent]:
+    file = root / path
+    if not file.is_file():
+        raise TaxError(f"{path} is not on disk")
+    try:
+        text = file.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise TaxError(f"{path}: not UTF-8") from error
+    return parse_log(text, path)
+
+
+async def read_log_file(root: Path, path: str) -> list[LogEvent]:
+    """The events of the log at `path` under the data root, as the file
+    is on disk: the current version of that log, amended or not, which
+    is what the books use. Raises for a file that is missing or is not a
+    log."""
+    return await asyncio.to_thread(_read_log_file, root, path)
 
 
 def is_log_path(path: str) -> bool:

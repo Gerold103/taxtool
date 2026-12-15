@@ -1,14 +1,24 @@
 import os
 import stat
+from datetime import date
 from pathlib import Path
 
 import pytest
 import yaml
 
 from support.business import seal_everything
+from support.master import FILES, write_master
 from support.seals import LATER, NOW
-from taxtool.business import init_business_dir, vault_home
-from taxtool.check import check_seal, check_vault
+from taxtool.business import vault_home
+from taxtool.check import check_logs, check_seal, check_vault
+from taxtool.classify import (
+    stage_added_files,
+    stage_amended_files,
+    stage_amended_log,
+)
+from taxtool.init import init_business_dir
+from taxtool.logs import LogEvent, write_log
+from taxtool.seal import seal_business
 from vault.hashing import digest_bytes
 from vault.seal import VaultState, object_store, state_file
 
@@ -79,6 +89,106 @@ async def test_a_stale_pending_list_is_a_finding(business: Path) -> None:
         "does not reach it",
     ]
     assert await check_seal(business, 1) == findings[:1]
+
+
+@pytest.fixture
+async def kept(tmp_path: Path) -> Path:
+    """A business directory whose books are kept as the tool wants:
+    passing master files and every change classified, so seal 2 covers
+    a log. The `business` fixture's seal 2 is a bare vault seal with no
+    log, which `check logs` reports."""
+    root = tmp_path / "kept"
+    (root / "docs").mkdir(parents=True)
+    (root / CONTRACT).write_bytes(PDF)
+    await init_business_dir(root, NOW)
+    for file_name, data in FILES.items():
+        write_master(root, file_name, data)
+    master = [f".tax/master/{name}" for name in FILES]
+    await stage_amended_files(root, master, "filled in")
+    await stage_added_files(root, [CONTRACT], "the contract")
+    await seal_business(root, LATER)
+    return root
+
+
+async def test_sound_logs_have_no_findings(business: Path, kept: Path) -> None:
+    assert await check_logs(kept) == []
+    assert [str(f) for f in await check_logs(business)] == [
+        f"seal 2: {CONTRACT} changed without an event"
+    ]
+
+
+async def test_a_sealed_change_without_an_event_is_a_finding(
+    kept: Path,
+) -> None:
+    (kept / "docs" / "late.pdf").write_bytes(PDF)
+    await seal_everything(kept, LATER)
+    assert [str(f) for f in await check_logs(kept)] == [
+        "seal 3: docs/late.pdf changed without an event"
+    ]
+
+
+async def test_an_event_that_does_not_match_its_seal_is_a_finding(
+    kept: Path,
+) -> None:
+    time = "2026-11-28 11:00:00+01:00"
+    log = await write_log(
+        kept,
+        date(2026, 11, 28),
+        [
+            LogEvent("file-added", time, {"path": "docs/ghost.pdf"}),
+            LogEvent("file-lost", time, {"path": CONTRACT}),
+            LogEvent("file-deleted", "yesterday", {"path": CONTRACT}),
+            LogEvent("file-amended", time, {"path": CONTRACT, "why": "x"}),
+        ],
+    )
+    await seal_everything(kept, LATER)
+    rel = log.relative_to(kept).as_posix()
+    assert [str(f) for f in await check_logs(kept)] == [
+        f"{rel}: event 1: the seal did not add docs/ghost.pdf",
+        f"{rel}: event 2: unknown type 'file-lost'",
+        f"{rel}: event 3: time is not ISO 8601",
+        f"{rel}: event 3: why is missing",
+        f"{rel}: event 3: the seal did not delete {CONTRACT}",
+        f"{rel}: event 4: the seal did not change {CONTRACT}",
+    ]
+
+
+async def test_a_log_is_checked_as_it_is_on_disk(kept: Path) -> None:
+    """The version on disk is the one the books use, so it is the one
+    held to the rules, at the seal that added the log; an amendment
+    that breaks a log is a finding, one that mends it clears the
+    finding, and the sealed older versions are history, not judged."""
+    (kept / "docs" / "late.pdf").write_bytes(PDF)
+    await stage_added_files(kept, ["docs/late.pdf"], "late")
+    report = await seal_business(kept, LATER)
+    assert report.log is not None
+    rel = report.log.relative_to(kept).as_posix()
+    good = report.log.read_text()
+    report.log.write_text(good.replace("comment: late", "extra: 1"))
+    # The edit stands on disk, staged or not.
+    assert [str(f) for f in await check_logs(kept)] == [
+        f"{rel}: event 1: extra is not a field of file-added"
+    ]
+    await stage_amended_log(kept, rel, "a word added")
+    await seal_business(kept, LATER)
+    assert [str(f) for f in await check_logs(kept)] == [
+        f"{rel}: event 1: extra is not a field of file-added"
+    ]
+    report.log.write_text(good)
+    await stage_amended_log(kept, rel, "mended")
+    await seal_business(kept, LATER)
+    assert await check_logs(kept) == []
+    # A log that cannot be read explains nothing of its seal.
+    report.log.write_text("a: [\n")
+    assert [str(f) for f in await check_logs(kept)] == [
+        f"seal 3: {rel}: not YAML",
+        "seal 3: docs/late.pdf changed without an event",
+    ]
+    report.log.unlink()
+    assert [str(f) for f in await check_logs(kept)] == [
+        f"seal 3: {rel} is not on disk",
+        "seal 3: docs/late.pdf changed without an event",
+    ]
 
 
 async def test_a_missing_seal_is_a_finding(business: Path) -> None:

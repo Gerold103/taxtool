@@ -28,6 +28,7 @@ from vault.events import (
     AuthorityRemoved,
     classify_changes,
 )
+from vault.hashing import Digest
 from vault.manifest import Manifest
 from vault.objects import ObjectStore
 from vault.scan import Changes
@@ -56,26 +57,37 @@ class SealEntry:
 
     seal: Seal
     proofs: Mapping[str, ProofPhase | Abandoned | Failed]
-    logs: tuple[str, ...]
-    events: tuple[LogEvent, ...]
+    logs: Mapping[str, tuple[LogEvent, ...]]
     authority_events: tuple[AuthorityEvent, ...]
     changes: Changes
 
+    @property
+    def events(self) -> tuple[LogEvent, ...]:
+        """The events of every log the seal covers, in order."""
+        return tuple(e for events in self.logs.values() for e in events)
 
-async def _log_events(
+
+async def read_sealed_log(
+    store: ObjectStore, path: str, digest: Digest
+) -> tuple[LogEvent, ...]:
+    """The events of the log at `path` as a seal lists it, from its blob
+    in the store."""
+    data = await store.get(digest)
+    try:
+        text = data.decode()
+    except UnicodeDecodeError as error:
+        raise VaultError(f"{path}: not UTF-8") from error
+    return tuple(parse_log(text, path))
+
+
+async def _logs_added(
     store: ObjectStore, changes: Changes
-) -> tuple[tuple[str, ...], tuple[LogEvent, ...]]:
-    """The logs the changes added, by path, and their events in order."""
-    logs = tuple(sorted(p for p in changes.added if is_log_path(p)))
-    events: list[LogEvent] = []
-    for path in logs:
-        data = await store.get(changes.added[path])
-        try:
-            text = data.decode()
-        except UnicodeDecodeError as error:
-            raise VaultError(f"{path}: not UTF-8") from error
-        events.extend(parse_log(text, path))
-    return logs, tuple(events)
+) -> dict[str, tuple[LogEvent, ...]]:
+    """The logs the changes added, by path, each with its events."""
+    return {
+        path: await read_sealed_log(store, path, changes.added[path])
+        for path in sorted(p for p in changes.added if is_log_path(p))
+    }
 
 
 async def _authority_events(
@@ -110,12 +122,10 @@ async def read_seal_entry(
     proofs = await read_proof_phases(seal, sealed)
     old_root = None if before is None else before.record.tree
     changes = await compare_trees(store, old_root, seal.record.tree)
-    logs, events = await _log_events(store, changes)
     return SealEntry(
         seal,
         proofs,
-        logs,
-        events,
+        await _logs_added(store, changes),
         await _authority_events(root, home, store, changes, before),
         changes,
     )

@@ -12,12 +12,14 @@ from taxtool.business import (
     TOOL_DIR,
     env_dir,
     find_business_dir,
-    init_business_dir,
     init_env,
     tax_dir,
     vault_home,
 )
+from taxtool.check import check_logs
 from taxtool.errors import TaxError
+from taxtool.init import SKELETON_COMMENT, init_business_dir
+from taxtool.logs import parse_log
 from vault.authorities import Complete, local_hmac
 from vault.authorities.config import collect_authorities
 from vault.seal import create_seal, object_store
@@ -70,11 +72,31 @@ async def test_init_copies_the_skeleton_file_for_file(business: Path) -> None:
     copied = {
         path: content
         for path, content in files_below(tax_dir(business)).items()
-        if not path.startswith(".vault/")
+        if not path.startswith((".vault/", "logs/"))
     }
     assert copied == skeleton
     activate = tax_dir(business) / "env" / "activate"
     assert activate.stat().st_mode & stat.S_IXUSR
+
+
+async def test_init_logs_every_skeleton_file_it_sealed(business: Path) -> None:
+    """Seal 1 covers a log like every seal after it: one file-added event
+    per skeleton file the seal lists, none for the env no seal lists, so
+    that `check logs` holds from the first seal on."""
+    [log] = (tax_dir(business) / "logs").rglob("log_*.yaml")
+    assert log.relative_to(business).as_posix() == (
+        ".tax/logs/2026/11/27/log_000001.yaml"
+    )
+    events = parse_log(log.read_text(), "init's log")
+    assert {e.type for e in events} == {"file-added"}
+    assert {e.time for e in events} == {"2026-11-27 10:00:00+00:00"}
+    paths = [e.fields["path"] for e in events]
+    assert paths == sorted(paths)
+    assert ".tax/master/business.yaml" in paths
+    assert ".tax/README.md" in paths
+    assert not any(p.startswith(".tax/env/") for p in paths)
+    assert all(e.fields["comment"] == SKELETON_COMMENT for e in events)
+    assert await check_logs(business) == []
 
 
 async def test_init_seals_the_tax_directory_alone(tmp_path: Path) -> None:

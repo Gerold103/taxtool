@@ -3,8 +3,8 @@ from pathlib import Path
 import pytest
 
 from support.seals import NOW
-from taxtool.business import init_business_dir
 from taxtool.errors import TaxError
+from taxtool.init import init_business_dir
 from taxtool.stage import (
     FileChange,
     Stage,
@@ -139,7 +139,7 @@ FILE_ITEM = f"- kind: file\n  path: a\n  change: added\n  sha256: {A.sha256}\n"
 async def test_a_damaged_stage_is_an_error(
     business: Path, text: str, problem: str
 ) -> None:
-    stage_file(business).parent.mkdir(parents=True)
+    stage_file(business).parent.mkdir(parents=True, exist_ok=True)
     stage_file(business).write_text(text)
     with pytest.raises(TaxError, match="is damaged; tax reset drops it") as f:
         await load_stage(business)

@@ -22,10 +22,9 @@ from taxtool.business import (
     LOGS_DIR,
     TAX_DIR,
     find_business_dir,
-    init_business_dir,
     init_env,
 )
-from taxtool.check import Finding, check_seal, check_vault
+from taxtool.check import Finding, check_logs, check_seal, check_vault
 from taxtool.classify import (
     reset_everything,
     reset_hard,
@@ -42,6 +41,7 @@ from taxtool.history import (
     pending_history,
     walk_history,
 )
+from taxtool.init import init_business_dir
 from taxtool.law import check_law
 from taxtool.master import check_master
 from taxtool.seal import (
@@ -77,7 +77,7 @@ from vault.seal import Abandoned, Failed, ProofStatus
 # handles a few documents per session; two workers keep it light while one
 # large file never blocks a second small one.
 THREAD_POOL_SIZE = 2
-CHECKS = ("master", "law", "vault")
+CHECKS = ("master", "law", "logs", "vault")
 
 
 def _now() -> datetime:
@@ -509,6 +509,8 @@ async def _findings(root: Path, name: str) -> list[Finding]:
             return await check_master(root)
         case "law":
             return await check_law(root)
+        case "logs":
+            return await check_logs(root)
         case "vault":
             return await check_vault(root)
     raise ValueError(f"no check named {name!r}")

@@ -6,13 +6,14 @@ import yaml
 from support.business import seal_everything
 from support.master import FILES, write_master
 from support.seals import LATER, NOW
-from taxtool.business import init_business_dir, var_dir, vault_home
+from taxtool.business import var_dir, vault_home
 from taxtool.classify import (
     stage_added_files,
     stage_amended_files,
     stage_deleted_files,
 )
 from taxtool.errors import TaxError
+from taxtool.init import init_business_dir
 from taxtool.seal import (
     abandon_business_proof,
     complete_business_proofs,
@@ -99,7 +100,8 @@ async def test_a_seal_with_nothing_staged_writes_no_log(business: Path) -> None:
     assert report.sealed.seal.id == 3
     assert report.log is None
     assert report.events == 0
-    assert not (business / ".tax" / "logs").exists()
+    # Only init's log is there.
+    assert len(list((business / ".tax" / "logs").rglob("log_*.yaml"))) == 1
 
 
 async def test_seal_refuses_unclassified_changes(business: Path) -> None:
@@ -133,7 +135,8 @@ async def test_a_log_needs_the_master_files_to_pass(tmp_path: Path) -> None:
     await stage_added_files(root, ["new.txt"], None)
     with pytest.raises(TaxError, match="do not pass tax check master"):
         await seal_business(root, LATER)
-    assert not (root / ".tax" / "logs").exists()
+    # Only init's log is there.
+    assert len(list((root / ".tax" / "logs").rglob("log_*.yaml"))) == 1
 
 
 async def test_a_failed_seal_takes_its_log_back(business: Path) -> None:
